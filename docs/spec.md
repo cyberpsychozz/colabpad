@@ -62,7 +62,7 @@ web/src/
   camera, chunks (tile cache + subscribe), draw, socket, api, ads, analytics,
   render/ (strokes, entities, goo, vfx), ui/ (tools, alive, chooser, control, share, plans, gate), i18n/
 config/  archetypes labels balance limits vlm billing flags (.yaml), legal.yaml (git-ignored; template legal.example.yaml), ads.txt
-prompts/ classify.md
+prompts/ classify.md, parts.md, generate.md
 scripts/ loadtest.py, vlm_accuracy.py, drawings.py
 deploy/  host Nginx configs, certbot renew hook, backup.py
 ```
@@ -178,11 +178,11 @@ Fruit, wild fish and flames are not drawn by anyone: they use built-in sprites (
 
 ## 4. The ALIVE pipeline (≤ 8 s p95, hard limit 25 s)
 
-1. **Request:** `POST /api/canvases/{id}/alive {lasso}`. Validate: role = editor; quota; 3–500 points; bbox ≤ 1024×1024; not frozen; ≤ 1 ALIVE per 5 s.
+1. **Request:** `POST /api/canvases/{id}/alive {lasso, description?: string}`. Validate: role = editor; quota; 3–500 points; bbox ≤ 1024×1024; not frozen; ≤ 1 ALIVE per 5 s.
 2. **Select strokes:** take the chunks overlapped by the bbox and keep strokes with **no fate** (static). A stroke is included if **≥ 70% of its points** are inside the polygon (even-odd rule). Limit 1–400 strokes. Reject a stroke that is alive or already under another job (in-memory lock keyed by `(canvas, seq)`).
 3. Return **202 `{jobId, quota}`** and broadcast `alive:goo {jobId, polygon, by}` to the polygon's chunk rooms. Goo must appear ≤ 300 ms for the author and ≤ 500 ms for others.
 4. **Rasterize** with skia-python using the Python port of `renderStroke`. Transparent background, alpha-trimmed with an 8 px pad, long side ≤ 512 px. A white-background copy goes to the VLM. **Off the event loop** (`asyncio.to_thread`).
-5. **Classify** through the VLM adapter (async httpx, OpenRouter-compatible API): temperature 0, max_tokens 700, 10 s timeout, 1 retry, then the fallback model; after a timeout it goes straight to the fallback. Strict JSON schema (below). Model IDs in `config/vlm.yaml`. The VLM gets what is left of the 25 s hard limit minus 5 s for rigging; past that the author gets the type grid. `VLM_PROXY_URL` sends the VLM calls, and only those, through an HTTP proxy; the app's HTTP clients ignore `HTTPS_PROXY`.
+5. **Classify** through the VLM adapter (async httpx, OpenRouter-compatible API): temperature 0, max_tokens 700, 10 s timeout, 1 retry, then the fallback model; after a timeout or a nontransient HTTP 4xx it goes straight to the fallback. Strict JSON schema (below). Model IDs in `config/vlm.yaml`. The VLM gets what is left of the 25 s hard limit minus 5 s for rigging; past that the author gets the type grid. `VLM_PROXY_URL` sends the VLM calls, and only those, through an HTTP proxy; the app's HTTP clients ignore `HTTPS_PROXY`.
 6. **Post-process:**
    - `config/labels.yaml` overrides the type by label, in either language (e.g. волк/wolf → predator; костёр/campfire → fire with campfire = true).
    - Clamp part boxes to 0–1 and drop any under 2% of the area.
@@ -223,6 +223,195 @@ Accuracy is measured with `scripts/vlm_accuracy.py` over 81 drawings (target ≥
 
 ---
 
+### 4a. Text-directed repeating animation (choreography v1)
+
+A nonblank optional `description` (RU/EN, at most 1,000 characters) requests a generated
+performance for the selected drawing. Blank/whitespace descriptions use §4 unchanged.
+The shipped `config/vlm.yaml` includes the required `generation` limits section;
+`generation.description_chars: 1000` is checked on both paths before provider calls.
+The field appears next to ALIVE. On a failure the author gets a localized explanation,
+the lasso and description return for editing, strokes remain static, selection locks
+release, and quota is refunded (except the existing unsafe-content charge).
+There is no manual chooser or procedural-animation fallback for this operation.
+
+Generation uses two sequential schema-constrained OpenRouter operations:
+`Vlm.identify_parts(image_png)` receives only the padded raster (no action text),
+using `prompts/parts.md` v4. `Vlm.animate(prepared_drawing, description)` receives
+only text: the fixed prepared geometry and the requested action, using
+`prompts/generate.md` v3. The motion schema has no parts, boxes, pivots or labels;
+it cannot replace geometry. The compiler combines its tracks with the prepared
+parts. Both operations allow 8,192 output tokens and share the existing key,
+VLM-only proxy, daily budget and retry policy. Vision uses `primary_model` /
+`fallback_model`; text planning uses `motion_model` / `motion_fallback_model`,
+defaulting to those vision models if omitted. The same multimodal model can serve
+as a text-only LLM here; choosing a different model is optional.
+
+Rasterization, both operations and all their attempts, atlas preparation and
+compilation share a separate generated-job deadline: `generation.hard_timeout_s: 90`.
+Each generation HTTP attempt uses `generation.request_timeout_s: 30`; each complete
+provider operation is additionally bounded by the remaining job time minus a 5 s
+preparation reserve. Ordinary empty-description ALIVE retains its 25 s job and 10 s
+HTTP limits. Timeouts and HTTP 4xx other than 408/429 skip repeat attempts on the
+same primary and go directly to the fallback, so a deterministic HTTP 400 cannot
+spend the remaining job time on the same rejected request. Transient HTTP errors
+and invalid model output retain the configured retry policy. Generation requests
+set `provider.require_parameters:true` to select endpoints supporting the requested
+structured output. Integer repeat end times use inclusive `minimum:1` on the wire,
+preserving strict-positive validation without relying on `exclusiveMinimum`, which
+is outside Gemini's documented schema subset.
+For `google/gemini-*` motion requests, the adapter removes `maxItems` from arrays
+in a fresh copy of the wire schema. Nested limits such as 90 tracks × 256 keys
+make Gemini's constrained-decoding grammar too large. Object structure, required
+fields, enums and minimum key count remain in the wire schema. Every response is
+still validated against the full `Motion` model and canonical compiler limits;
+other providers retain the full wire schema. Vision and ordinary classification
+schemas are unchanged. The output-token allowance still bounds response size.
+Generation failures use VLM_TIMEOUT / VLM_UNAVAILABLE; invalid plans or geometry
+use ANIMATION_INVALID. Structured unsupported results map to ANIMATION_OTHER_ACTORS,
+ANIMATION_GAMEPLAY, ANIMATION_MISSING_PARTS or ANIMATION_UNSUPPORTED. Provider text
+is never shown as an error. Unsafe and multiple selection policies still apply.
+Successful drawings are stored as type `doodle` with mode `scripted_visual`.
+
+**Vision JSON:** `{version:2,status,reason,label:{ru,en},parts}` (schema name
+`drawing_parts_v2`). Parts extend the geometry below with bilingual `label`,
+`pivot_type:joint|center`, and required `kind:part|wheel`. Kind is explicit and
+independent of IDs or localized labels; rotating heads, stars and polygons remain
+ordinary parts. Wheels require a center pivot. Identify whole
+limbs, with all parts independent and directly attached to the body; no articulated
+part chains or inferred missing limbs. Successful vision replies are checked for
+unique/nonreserved IDs, part count, positive box sizes, normalized box edges/pivots
+and wheel-center pivots inside the provider's existing retry/fallback loop. Invalid
+geometry can therefore retry within the same user job, shared deadline and daily
+budget. Refusals keep their original status. The same checks run in preparation
+and compilation; normalized boundary comparisons tolerate only `1e-9` roundoff,
+including world/raster conversions at a trimmed layer edge. Larger errors remain
+invalid; boxes are not guessed or silently repaired. Errors name the part and field
+(for example `box.right (x + width)`), without echoing model prose. Geometry is
+assigned to actual stroke layers before motion planning.
+A single joint limb occupying at least 60% of
+a separate stroke's arc length keeps the short remaining attachment stub when the
+stroke has only one ownership transition. Open joint strokes offer their endpoints
+near body ink (within the widest stroke width + 3% of raster long side + 2.5 raster
+px). A stroke whose endpoints are within three stroke widths is treated as closed:
+its nearest body-contact contour samples are candidates instead of its start/end.
+This lets a closed head attach at the neck regardless of where its outline began.
+The candidate closest to the proposed pivot wins. Spatial cells bound the contact
+search in memory. Disconnected joints and empty parts fail. Center pivots use the
+actual part stroke bounds' center. Boxes
+are replaced with actual trimmed layer bounds for the planner and preview. These are
+geometric heuristics, not an anatomical recognition guarantee; ownership boundaries
+on continuous strokes can still be mistaken for joints.
+
+Generated wheels take whole logical strokes, never rectangular fragments of body
+lines. Client chunk-boundary pieces are rejoined for ownership analysis. At least
+80% of a stroke's arc length must lie inside the wheel box's ellipse expanded by
+1.25 about its center (the ordinary rig's wheel tolerance). Zero-length dots use
+their point. An eligible stroke is assigned intact to the wheel with greatest
+coverage, breaking ties by normalized distance to its center. Wheels are excluded
+from the rectangular point-splitting pass, so rejected body lines stay whole unless
+another non-wheel part owns them. Contours and contained spokes move together;
+unrelated lines fully contained in the wheel region remain geometrically ambiguous.
+New wheel semantics apply during preparation of new animations. Existing saved
+atlases are not regenerated, and motion/internal plan versions remain 1.
+
+**Motion JSON:** `{version:1,status,reason,duration,tracks,repeats}`. Local actions
+must address an existing named part; the prompt explicitly forbids substituting body
+rotation for waving an absent arm. There is no semantic motion verifier. The two
+provider results (`identified`, `motion`), prepared geometry (`prepared`), and prompt
+versions are saved in `alive_job.vlm_result`, including completed earlier stages when
+a later stage fails. Every failed ALIVE logs a WARNING with job ID, current stage,
+error code and internal reason, including expected AppError/timeout paths. The same
+`failure:{stage,code,reason}` is saved alongside earlier stage results. Geometry
+reasons identify the part; provider contract errors name invalid fields/types;
+HTTP errors include status and bounded upstream error text with the API key removed;
+OpenRouter's nested `error.metadata.raw` JSON is inspected for the actual provider
+error message, instead of logging only the generic "Provider returned error" wrapper.
+Logs omit images, action text and response values from schema errors. Generated
+job timings include cumulative completed-stage timestamps and total time on failure.
+
+After atlas preparation and before the motion call, author-only `alive:parts`
+`{jobId,drawing:preparedDrawing,size:[rasterWidth,rasterHeight],image:pngDataUrl}`
+opens a collapsible diagnostic panel. It overlays boxes and pivot crosses on the
+original drawing, offers bilingual part selection, and retains the last preview
+through playback or a later failure. Other viewers receive normal goo/progress and
+animation only. The panel adds no confirmation step; the next ALIVE clears it, and
+page reload does not restore it. Progress stages include `parts`, `generate`, `rig`.
+
+**Internal composed JSON:** `{version:1, status:ok|unsupported|unsafe|multiple, reason:null|other_actors|
+gameplay|missing_parts|cannot_satisfy, label:{ru,en}, duration, parts, tracks, repeats}`.
+Parts are `{id, box:[x,y,width,height], pivot:[x,y], order}` with stable lowercase ASCII
+IDs. Boxes and pivots are normalized to the supplied padded image; order is -16..16
+(back to front, body order 0, equal orders sorted by ID). Reserved IDs: `root`, `body`.
+Tracks are `{target, property, keys:[{t,v,ease}]}`. Root permits x/y translation only;
+body and parts permit x/y, rotation, scaleX, scaleY. The body transform parents all layers.
+Each property has one track, starts at t=0, has at least two strictly increasing integer
+millisecond keys, and holds its last value through completion. Defaults are zero
+translation/rotation and unit scale. Easing belongs to the outgoing key: `linear`,
+`smooth` (u²(3−2u)), `in` (u²), `out` (1−(1−u)²), `hold` (changes at the next key).
+Translation is converted once from drawing width/height units to world pixels. Rotation
+is clockwise degrees in y-down coordinates. Transform order is
+`T(translation) T(pivot) R S T(-pivot)`: part first, then body around the drawing center,
+then root. Python and JS use the same interpolation fixture in
+`tests/golden/choreography.json`.
+
+A repeat `{start,end,count}` plays a closed segment `count` times in total. Boundaries
+are explicit keys on every track with matching start/end values. Segments cannot overlap
+or nest. The compiler expands every track on one timeline and shifts following events;
+there are no model-defined dynamic loops or further model calls. `duration` is the base timeline length;
+the expanded performance must fit the limits. `config/vlm.yaml` sets initial limits:
+30,000 ms per performance including segment repeats, 16 parts, 256 expanded keys, 8 plays, 65,536 canonical JSON
+bytes and root displacement within 512 px. Other translations are ±2 drawing units,
+rotation ±1,440°, scale .25..4. Unknown fields, nonfinite values, unknown parts, conflicting
+property tracks, invalid times and excessive transforms fail before consumption.
+Continuous conservative interval bounds cover intermediate translations, rotations and
+scales against the world edges and root displacement radius; a near-edge trajectory may
+be rejected even when a tighter bound could fit. No partial execution is possible.
+
+**Layered sprite manifest:** `{format:"layered",version:1,layers:[{id,order,src:[x,y,w,h],
+offset:[x,y],size:[w,h],pivot:[x,y]}]}`. `src` is atlas pixels; placement, size and pivots are
+world pixels relative to the fixed drawing center. Arbitrary named parts reuse curve
+sampling and stroke ownership/splitting; layers contain only the author's existing lines.
+An identified part without lines fails preparation. Trimmed layers are shelf-packed in
+one PNG, downloaded once; ordinary entities keep their sprite sheets. Canvas 2D composes
+the layers. Click bounds follow transformed layer quadrilaterals; scripted entities reject
+all player interactions on the server.
+
+**Isolation and playback:** `params` stores `mode`, validated canonical `plan`, fixed
+`origin`, `promptVersion`, and `partsPromptVersion`; `params.data.playback` stores total active elapsed ms,
+revision and `pauseMs`.
+No schema migration. Scripted entities have no components, use the inert brain, are absent
+from type indexes and spatial perception, cannot be targeted, eaten, damaged, pushed,
+dragged, driven, used as shelters or sources of weather/spawns, and exert no effects on
+ordinary entities. Visual overlap is allowed. Editor roles and population limits are
+checked before creation and again before stroke consumption.
+
+Simulation time owns root position, chunk membership, cycle boundaries and pause/resume.
+Full entities carry `mode`, `plan`, `origin` and a `view.playback` checkpoint
+`{elapsed,revision,pauseMs,running,serverTime}`. Compact deltas carry a checkpoint every
+two ticks and on freeze/sleep, wake, performance end and cycle restart; the plan is sent
+only with full entities. `world:clock` (c→s `{}`, s→c acknowledgment)
+returns `{serverTime}` (Unix ms). Clients measure the round trip on connect and every
+30 s and use its midpoint to align their monotonic clocks; they evaluate canonical tracks
+from the checkpoint and correct at the next one, with extrapolation capped at 300 ms.
+They never use receipt time as animation start. Late subscribers receive current progress.
+Sleep and canvas freeze stop elapsed time; wake resumes it without catch-up. Root positions
+always use stored origin plus evaluated root translation. After each performance, the
+object holds its final position and pose for **2 seconds** (`generation.loop_pause_ms:
+2000` in `config/vlm.yaml`), then repeats the complete validated performance from the fixed
+origin and initial pose, indefinitely. It never enables a type brain or asks the model again.
+Segment-repeat limits still apply within each finite performance. `elapsed` advances
+through both the performance and its inter-cycle pause; `running` means this clock is
+advancing, including during that pause. The pose time is
+`min(duration, elapsed % (duration + pauseMs))`, shared by Python and JS. Thus root motion
+never accumulates across cycles. Freeze and sleep also pause the remaining inter-cycle wait.
+Existing stored visual entities, including completed ones, resume with the same repeat
+policy; no regeneration or schema migration is needed. Checkpoints without `pauseMs` retain
+their old one-performance semantics on the client until the server refreshes them.
+Main persists progress with normal 5 s snapshots; process recovery may lose up to 5 s but
+preserves the total clock and fixed origin, including a saved inter-cycle pause.
+
+---
+
 ## 5. Data model (SQLite)
 
 `app/schema.sql` is authoritative. Conventions:
@@ -231,7 +420,7 @@ Accuracy is measured with `scripts/vlm_accuracy.py` over 81 drawings (target ≥
 - JSON is stored as TEXT
 - every enum gets a CHECK constraint
 - `PRAGMA foreign_keys=ON`
-- A database from another schema version (`PRAGMA user_version`) is refused at startup with a clear error. The one migration (`app/db.py`) takes version 2 to 3 (YooKassa → Robokassa): `payment` is renamed `payment_yookassa` and kept, `subscription.yk_payment_method_id` becomes an empty `parent_inv_id`, and everything else is untouched.
+- A database from another schema version (`PRAGMA user_version`) is refused at startup with a clear error. The migrations (`app/db.py`) run in order on the first start: 2 → 3 (YooKassa → Robokassa): `payment` is renamed `payment_yookassa` and kept, `subscription.yk_payment_method_id` becomes an empty `parent_inv_id`; 3 → 4 adds the empty `canvas.deleted_at` (soft delete of private worlds). Everything else is untouched.
 
 ```sql
 CREATE TABLE app_user (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, display_name TEXT,
@@ -254,6 +443,7 @@ CREATE TABLE canvas (id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('wo
   link_role TEXT NOT NULL CHECK (link_role IN ('none','viewer','player','editor')),
   frozen INTEGER NOT NULL DEFAULT 0, bounds_w INTEGER NOT NULL, bounds_h INTEGER NOT NULL,
   stroke_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+  deleted_at INTEGER /* set once, by the owner's delete; never cleared */,
   CHECK (kind = 'world' OR owner_user_id IS NOT NULL));
 CREATE TABLE canvas_member (canvas_id TEXT REFERENCES canvas(id), user_id TEXT REFERENCES app_user(id),
   role TEXT CHECK (role IN ('viewer','player','editor')), invited_by TEXT, created_at INTEGER,
@@ -294,6 +484,7 @@ CREATE TABLE metric (key TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0);
 **Rules:**
 - Effective role = owner ? `editor` : `max(link_role, member.role)`. If the canvas is frozen, every role is downgraded to `viewer`.
 - The shared world (`kind=world`, created at startup if missing) gives `editor` to everyone.
+- Deleting a private world sets `deleted_at`, sets `link_role` to `none` and removes its `canvas_member` rows in one transaction. Its strokes, fates and entities stay (they are never deleted), but a deleted world is gone everywhere else: 404 on every route, absent from the lists and the billing freeze pass, and dropped from the simulation (`op: drop`). There is no undelete.
 - Robokassa's ResultURL is idempotent via `payment.inv_id UNIQUE`: only a `pending` payment can settle.
 - Invoice numbers are ours: `max(last inv_id + 1, unix seconds)`, so they never repeat for the shop, even after a fresh database.
 
@@ -412,10 +603,14 @@ Walk cycles can be reviewed without spending money: `scripts/vlm_accuracy.py --f
 | POST `/api/alive/{jobId}/choice` | author | `{type}` → 200 |
 | GET / PUT `/api/canvases/{id}/access` | owner | `{linkRole}` |
 | POST `/api/canvases/{id}/members` | owner | `{email, role}` → 201 (invite mail) |
-| PATCH / DELETE `/api/canvases/{id}/members/{userId}` | owner | `{role}` / — |
+| PATCH `/api/canvases/{id}` | owner, private world | `{title}` (trimmed, non-empty) → the world's list entry |
+| DELETE `/api/canvases/{id}` | owner, private world | → 204; open sockets get `canvas:kicked` (§5 rules) |
+| PATCH / DELETE `/api/canvases/{id}/members/{userId}` | owner | `{role}` / — ; open sockets are rechecked at once (`Realtime.recheck`) |
+| DELETE `/api/canvases/{id}/members/me` | a member (not the owner) | → 204; the member's open sockets get `canvas:kicked` |
 | GET `/api/me/events?since=` | anyone | events (since unix ms) whose actors include an entity the caller's session or account brought to life, or a child of one; 100 per page, `next` for paging |
 | POST `/api/billing/checkout` | logged in | `{plan:"plus_month"\|"plus_year"}` → `{paymentUrl}` (a signed Robokassa link) |
 | GET / POST `/api/billing/result` | Robokassa | ResultURL (form fields `OutSum`, `InvId`, `SignatureValue`, `Shp_*`…) → `text/plain` `OK<InvId>`. **Trusted only if signed with password #2** + IP allowlist (`result_ips` in `config/billing.yaml`); bad signature → 400 |
+| GET `/api/billing/payments/{invId}` | the buyer | → `{invId, plan, amount, currency, status}` (`amount` in rubles; `status` `pending`\|`succeeded`\|`canceled`). Someone else's or an unknown invoice → 404 |
 | POST `/api/billing/cancel` | logged in | → 200 (active until period end) |
 | POST `/api/metrics/{key}` | anyone | → 204 (whitelisted keys) |
 | GET `/api/health` | anyone | → `{ok:true}` |
@@ -432,16 +627,22 @@ Walk cycles can be reviewed without spending money: `scripts/vlm_accuracy.py --f
 | c→s | `control:input` | `{ax, ay}` ∈ [−1, 1] | 20/s while leased |
 | s→c | `stroke:new`, `stroke:fate` | stroke / `{seqs[], fate, entityId?}` | chunk room |
 | s→c | `alive:goo` / `alive:progress` / `alive:choose` / `alive:failed` | §4 | |
+| s→c | `alive:parts` | §4a, prepared image, parts and pivots | author session only |
 | s→c | `world:snapshot` / `world:delta` / `world:event` | §7 | |
 | s→c | `control:granted` / `control:revoked` | `{vehicleId, until}` / `{reason}` | |
 | s→c | `canvas:frozen` | `{frozen}`; clients reload | |
+| s→c | `canvas:role` | `{role}` after an access change that leaves the socket some access; the client reloads if its role changed | |
+| s→c | `canvas:kicked` | `{canvasId}` before the server disconnects a socket that lost access; the client goes to `/w` | |
+| c→s | `cursor:move` | `{x, y}` world coords, finite | ≤ 20/s (server drops faster), private worlds, role ≥ player |
+| s→c | `cursor:move` | `{id, x, y, n, color, owner, role}` to the other sockets watching the same private world. **No name or e-mail:** the viewer labels it `cursors.host` or `cursors.guest` (`Guest {n}`); `n` is the lowest number free on that world | |
+| s→c | `cursor:leave` | `{id}` when that socket disconnects or drops below player | |
 
 **Roles:**
 - **viewer:** watches.
 - **player:** can pet, push, drag and drive; no drawing and no ALIVE.
 - **editor:** everything.
 
-Draggable types are `food`, `explosive`, `remote` and `doodle`. Roles are checked **server-side** on every call and event. Losing access disconnects the socket (`Realtime.recheck`).
+Draggable types are `food`, `explosive`, `remote` and `doodle`. Roles are checked **server-side** on every call and event. Every access change (link role, member added, changed or removed, world deleted) runs `Realtime.recheck`: a socket left below player loses its driving lease and its cursor, one left with no access gets `canvas:kicked` and is disconnected, the others get `canvas:role`.
 
 **Reconnect:** backoff 1, 2, 4 s …; the client's outbox resends unacknowledged strokes (deduped by `clientId`). Each subscribed chunk resyncs from a **watermark**, the `lastSeq` of its last fetch (`afterSeq=watermark`), since `seq` is per canvas and sparse within a chunk; live events above it are applied idempotently. A socket error `NOT_JOINED` tells the client to resubscribe.
 
@@ -454,6 +655,7 @@ Codes:
 - VALIDATION_FAILED 400, CODE_INVALID 400, CODE_EXPIRED 410, UNAUTHENTICATED 401, FORBIDDEN_ROLE 403, PAYMENT_REQUIRED 402
 - CANVAS_FROZEN 423, NOT_FOUND 404, QUOTA_EXCEEDED 429, RATE_LIMITED 429
 - SELECTION_EMPTY 422, SELECTION_TOO_LARGE 422, SELECTION_MULTIPLE 422, SELECTION_BUSY 409, STROKES_ALREADY_ALIVE 409
+- ANIMATION_INVALID / ANIMATION_OTHER_ACTORS / ANIMATION_GAMEPLAY / ANIMATION_MISSING_PARTS / ANIMATION_UNSUPPORTED 422
 - ENTITY_LIMIT 409, WORLD_LIMIT 409, UNSAFE_CONTENT 422, VLM_TIMEOUT / VLM_UNAVAILABLE (→ manual type grid, not shown as an error)
 - CHOICE_EXPIRED 410, CONTROL_TAKEN 409, PAYMENT_FAILED 402, PAYLOAD_TOO_LARGE 413, INTERNAL 500
 - NOT_JOINED (socket only)
@@ -478,7 +680,7 @@ Codes:
 - **Freeze:** if the owner's subscription is `past_due` for more than 3 days, or `canceled` after the period end → `frozen=1`. The sim pauses and everyone becomes a viewer. Paying unfreezes immediately. Never delete. With `billing.recurring` off, a subscription whose period ends becomes `past_due`, so its worlds freeze after the 3-day grace.
 - **Billing (Robokassa, test or live mode (`ROBOKASSA_MODE`), behind `app/billing/gateway.py`; overview and history in [`billing.md`](billing.md)):**
   1. `checkout` saves a `pending` payment with a new invoice number and returns a link to `https://auth.robokassa.ru/Merchant/Index.aspx` with `MerchantLogin`, `OutSum` (`299.00`, or `2490.00` for a year), `InvId`, `Description` and `Culture` in the user's language, `IsTest=1` in test mode only, the fiscal `Receipt` (`config/billing.yaml`), `Recurring=true` when `billing.recurring` is on, and `SignatureValue = hash(MerchantLogin:OutSum:InvId[:Receipt]:Password#1)`. The Receipt is compact JSON, URL-encoded once in the signature and again in the link. The hash is the shop's (`ROBOKASSA_HASH`, MD5 by default).
-  2. The user pays on Robokassa's page and comes back to `/billing/return` (SuccessURL; it only shows the state) or `/plans` (FailURL).
+  2. The user pays on Robokassa's page and comes back to `/billing/return` (SuccessURL, GET with `InvId`; it only shows the state) or `/plans` (FailURL). With `InvId` the page polls `/api/billing/payments/{invId}` until that invoice settles, then shows Plus active (or the payment error if it was canceled); without it, until the plan is Plus. A succeeded invoice is reported to Umami once per browser (`web/src/revenue.js`): event `plus-paid` with `{revenue, currency, plan}`, which Umami's Revenue and Attribution reports read. The invoice number is not sent; it is kept in `localStorage` only to report each sale once.
   3. Robokassa posts ResultURL → the signature `hash(OutSum:InvId:Password#2[:Shp_…])` is checked, `OutSum` must equal the invoice's amount (otherwise it is `canceled`) → payment succeeded, subscription active, `period_end` extended from the later of now and the current end → answer `OK<InvId>`. Robokassa's status API (OpStateExt) does not answer for test payments, so the signature is the proof.
   4. When `billing.recurring` is on, a period that ends marks the subscription `past_due` and charges another month by `POST https://auth.robokassa.ru/Merchant/Recurring` (`InvoiceID` new, `PreviousInvoiceID` = the first invoice paid with `Recurring=true`, `IsTest=1` in test mode only, signed like the link). Robokassa reports the money at ResultURL, which makes the subscription active again; a refused charge cancels that invoice and the subscription stays `past_due`. The pass runs every minute (logged once a day at 03:00 MSK); a period is charged at most once.
   5. Prices are **always in rubles**, in either UI language. Fiscal receipts are Robokassa's (the `Receipt` parameter).
@@ -591,6 +793,8 @@ forms in RU and one/other in EN; the table shows the RU one/few/many endings.
 | Chooser | — | top-3 chips + `choose.other` (grid of 13) | auto-pick #1 after 20 s | — |
 | Control | — | `control.driving`, WASD or virtual joystick, `control.release` | `control.taken` / `control.unbound` | — |
 | Share | spinner | member added | invite failed | `share.empty` |
+| My worlds (account dialog) | — | owned worlds with rename ✎ and delete 🗑, shared ones with leave ↩; delete and leave turn the row into a question (`account.deleteConfirm` / `account.leaveConfirm`) with a confirm and a cancel button | `form-error` under the list | `account.noWorlds` / `account.worldsNeedPlus` |
+| Cursors (private worlds) | — | other players' pointers as coloured arrows tagged `✎`/`▶` + host/guest; `cursors.hide` / `cursors.show` toggles them; a cursor idle for 6 s fades | — | — |
 | Plans / pay | redirecting… | `plan.active` (ads vanish) | `err.PAYMENT_FAILED` | — |
 
 **Hand tool:** click pets (or claims a remote), double click pushes, drag carries.
@@ -619,8 +823,8 @@ forms in RU and one/other in EN; the table shows the RU one/few/many endings.
 
 ## 12. Acceptance scenarios (two browser clients; once in RU and once in EN)
 
-`web/e2e/scenarios.spec.js` (`npm run e2e`) automates parts of 1, 5, 6, 8, 9 and 14 (with a
-lower quota for 9). The rest are walked by hand or covered by unit tests. What was last walked,
+`web/e2e/scenarios.spec.js`, `web/e2e/generated.spec.js` and `web/e2e/private.spec.js` (`npm run e2e`) automate
+parts of 1, 5, 6, 8, 9, 14 and 17 (with a lower quota for 9), and `web/e2e/private.spec.js` automates 18. The rest are walked by hand or covered by unit tests. What was last walked,
 and what wasn't: [`reports/scenario-run.md`](reports/scenario-run.md) and [`status.md`](status.md).
 
 1. An anonymous user opens `/w` and lands near activity. They pan and zoom across a big world, draw a cow, a pond and an apple tree, and press **ОЖИВИ** (or **ALIVE** in EN) on each. Both clients see the goo and then the objects, with name tags in each client's own language.
@@ -639,3 +843,19 @@ and what wasn't: [`reports/scenario-run.md`](reports/scenario-run.md) and [`stat
 14. Switching RU ↔ EN changes every visible string. The missing-key test passes. The load test meets §7; `docker compose up --build` works from a clean clone; all tests are green.
 15. A free viewer on desktop sees four ad slots, two stacked on each side of the canvas; banners arriving late (even oversized ones) don't move the canvas. A Plus viewer sees no ad space; a narrow screen gets one fixed strip at the bottom.
 16. The landing page's footer shows the seller's name, ИНН, e-mail and phone and links `/about`, `/offer`, `/privacy`, each showing the seller's details, in RU and EN; switching language redraws a document; `/plans` links the offer and the sign-in dialog the policy; `/ads.txt` lists Yandex as a direct seller.
+
+17. Text-directed animation: an author describes one drawing; two clients in RU/EN see
+    the same finite performance with independently moving parts. A late viewer and reload
+    join at the current position. Freeze, chunk sleep and process recovery preserve elapsed
+    playback and fixed origin. Each performance holds its final pose for two seconds, then
+    repeats from the fixed origin; clients remain synchronized across the boundary. Ordinary entities cannot
+    interact with scripted visuals in either direction. Provider/validation/unsupported
+    failures leave strokes intact and return the lasso for editing. Blank descriptions
+    continue through the ordinary ALIVE flow. See `web/e2e/generated.spec.js` and
+    `tests/test_generated_alive.py` (fake providers, no real-provider quality claim).
+18. Private world lifecycle: a Plus host (EN) creates a world and invites a guest (RU) as
+    a player. Each sees the other's cursor, tagged «Хозяин» / "Guest 1" in their own language,
+    and no e-mail reaches either browser; hiding cursors removes them. Removing the guest
+    sends their open page to `/w` at once. The host renames the world; the guest's leave and
+    the host's delete each ask first, and cancel changes nothing. Deleting sends a viewer on
+    the world's page to `/w`, and the world answers 404.

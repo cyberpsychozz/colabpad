@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -152,6 +153,25 @@ def test_result_activates_plus_once(application: FastAPI, client: TestClient, sh
     assert response.text == f"OK{year['InvId']}"
     assert client.get("/api/me").json()["subscription"]["periodEnd"] == month_end + 365 * DAY * 1000
     assert repo.db.execute("SELECT count(*) FROM payment WHERE status='succeeded'").fetchone()[0] == 2
+
+
+def test_the_buyer_reads_their_own_payment_for_the_return_page(application: FastAPI, client: TestClient, shop: dict[str, Any]) -> None:
+    """/billing/return asks for the invoice in Robokassa's redirect, to say whether it went
+    through and to report the revenue to analytics once."""
+    link = checkout(client, "plus_year")
+    inv_id = int(link["InvId"])
+    payment = f"/api/billing/payments/{inv_id}"
+    assert client.get(payment).json() == {"invId": inv_id, "plan": "plus_year", "amount": 2490, "currency": "RUB", "status": "pending"}
+    client.post(RESULT, data=notification(inv_id, "2490.00"))
+    assert client.get(payment).json()["status"] == "succeeded"
+
+    # Someone else's invoice, an unknown one, or nobody signed in: not found.
+    stranger = browser(application)
+    sign_in(application, stranger, "stranger@example.org")
+    assert stranger.get(payment).status_code == 404
+    assert browser(application).get(payment).status_code == 404
+    assert client.get("/api/billing/payments/999").status_code == 404
+    assert client.get("/api/billing/payments/abc").status_code == 400
 
 
 def test_result_only_from_robokassas_addresses(application: FastAPI, client: TestClient, shop: dict[str, Any]) -> None:
@@ -323,6 +343,18 @@ def test_live_mode_takes_real_payments_with_the_production_passwords(tmp_path: P
         assert app.state.repo.get_subscription(user["id"])["status"] == "past_due"
 
 
+def test_the_mode_is_logged_at_a_level_production_shows(caplog: pytest.LogCaptureFixture) -> None:
+    """Production runs uvicorn with --log-level warning: an info line would never be seen."""
+    http = httpx.AsyncClient()
+    with caplog.at_level(logging.WARNING, logger="app.billing.gateway"):
+        build_payments(http, "shop", "p1", "p2", test=False)
+        build_payments(http, "shop", "p1", "p2")
+        build_payments(http, "shop", "", "", test=False)
+    assert [r.getMessage() for r in caplog.records] == [
+        "Robokassa: live mode", "Robokassa: test mode", "Robokassa (live mode) is not configured: checkout is off",
+    ]  # fmt: skip
+
+
 def test_gateway_settings_signatures_and_amounts() -> None:
     http = httpx.AsyncClient()
     assert isinstance(build_payments(http, "", "", ""), UnconfiguredPayments)
@@ -353,6 +385,7 @@ CREATE TABLE payment (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES app_
   status TEXT CHECK (status IN ('pending','succeeded','canceled')), created_at INTEGER NOT NULL);
 ALTER TABLE subscription DROP COLUMN parent_inv_id;
 ALTER TABLE subscription ADD COLUMN yk_payment_method_id TEXT;
+ALTER TABLE canvas DROP COLUMN deleted_at;
 INSERT INTO app_user(id,email,locale,created_at) VALUES('u','a@b.c','ru',0);
 INSERT INTO payment VALUES('p','u','2f00-yk','29900','RUB','succeeded',1);
 INSERT INTO subscription(id,user_id,plan,status,current_period_end,yk_payment_method_id)
@@ -370,7 +403,9 @@ def test_a_version_2_database_moves_to_robokassa_keeping_everything(tmp_path: Pa
     with sqlite3.connect(path) as old:
         old.executescript(V2_BILLING)
     db = connect(path)
-    assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+    # 2 → 3 → 4 in one go: the canvas also gains deleted_at (soft delete of private worlds).
+    assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert db.execute("SELECT deleted_at FROM canvas WHERE id='c'").fetchone()[0] is None
     # YooKassa's payments are kept (payment rows are never deleted), strokes untouched.
     assert dict(db.execute("SELECT yk_payment_id, status FROM payment_yookassa").fetchone()) == {
         "yk_payment_id": "2f00-yk", "status": "succeeded"}  # fmt: skip
@@ -382,4 +417,25 @@ def test_a_version_2_database_moves_to_robokassa_keeping_everything(tmp_path: Pa
     db.execute("INSERT INTO payment(id,user_id,inv_id,plan,amount_kop,currency,status,created_at)"
                " VALUES('n','u',1,'plus_month',29900,'RUB','pending',0)")  # fmt: skip
     db.close()
-    connect(path).close()  # opening a version 3 database again changes nothing
+    connect(path).close()  # opening a version 4 database again changes nothing
+
+
+def test_a_version_3_database_gains_soft_delete_and_keeps_everything(tmp_path: Path) -> None:
+    path = str(tmp_path / "v3.db")
+    connect(path).close()
+    with sqlite3.connect(path) as old:
+        old.executescript("""
+            ALTER TABLE canvas DROP COLUMN deleted_at;
+            INSERT INTO app_user(id,email,locale,created_at) VALUES('u','a@b.c','ru',0);
+            INSERT INTO canvas(id,kind,owner_user_id,title,link_role,bounds_w,bounds_h,created_at)
+              VALUES('p','private','u','Farm','player',1,1,0);
+            INSERT INTO stroke(canvas_id,seq,client_id,color,width,points,chunk_x,chunk_y,created_at)
+              VALUES('p',1,'x','#000000',1,'[]',0,0,0);
+            PRAGMA user_version=3;
+        """)
+    db = connect(path)
+    assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert dict(db.execute("SELECT title, link_role, deleted_at FROM canvas WHERE id='p'").fetchone()) == {
+        "title": "Farm", "link_role": "player", "deleted_at": None}  # fmt: skip
+    assert db.execute("SELECT count(*) FROM stroke").fetchone()[0] == 1
+    db.close()

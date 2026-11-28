@@ -61,7 +61,9 @@ made the production database refuse to start, and wiping it would lose every str
   can't charge it. Its place is the empty `parent_inv_id`;
 - everything else is untouched. Active Plus subscriptions stay active until their period ends.
 
-Any other old version is still refused at startup.
+A later migration, 3 → 4, only adds the empty `canvas.deleted_at` for deleting private worlds
+(spec §5); a version 2 database goes through both in one start. Any other old version is still
+refused at startup.
 
 ## Still to do (for the human)
 

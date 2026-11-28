@@ -154,7 +154,7 @@ class SimBridge:
         """Tell a fresh simulation about every canvas, living entity and subscription."""
         repo = self.get_repo()
         self.live.clear()
-        for canvas in repo.db.execute("SELECT id, bounds_w, bounds_h, frozen FROM canvas").fetchall():
+        for canvas in repo.db.execute("SELECT id, bounds_w, bounds_h, frozen FROM canvas WHERE deleted_at IS NULL").fetchall():
             self.send({"op": "world", "canvas": canvas["id"], "bounds": [canvas["bounds_w"], canvas["bounds_h"]]})
             if canvas["frozen"]:
                 self.send({"op": "freeze", "canvas": canvas["id"], "frozen": True})
@@ -204,14 +204,28 @@ class SimBridge:
     def ensure_world(self, canvas: dict[str, Any]) -> None:
         self.send({"op": "world", "canvas": canvas["id"], "bounds": [canvas["bounds_w"], canvas["bounds_h"]]})
 
+    def drop_world(self, canvas_id: str) -> None:
+        """Remove a deleted private world from the live simulation."""
+        for entity_id in [eid for eid, cid in self.canvas_of.items() if cid == canvas_id]:
+            self.canvas_of.pop(entity_id, None)
+            self.live.pop(entity_id, None)
+        self.send({"op": "drop", "canvas": canvas_id})
+
     def add(self, row: dict[str, Any]) -> None:
         """Hand an entity to the simulation and start tracking its live state."""
         wire = self.get_repo().get_entity(row["id"])
         if wire is None:
             return
         health = (self.config.archetypes[row["type"]]["components"].get("Health") or {}).get("hp")
+        if row["params"].get("mode") == "scripted_visual":
+            health = None
         wire["hp"] = round(row["hp"] / health * 100) if health and row.get("hp") is not None else 100
         wire["view"] = (row["params"].get("data") or {}).get("view") or {}
+        if row["params"].get("mode") == "scripted_visual":
+            playback = (row["params"].get("data") or {}).get("playback") or {"elapsed":0,"revision":0}
+            wire["view"] = {"playback":{**playback,
+                "pauseMs":self.config.vlm.get("generation", {}).get("loop_pause_ms", 2000),
+                "running":False,"serverTime":now_ms()}}
         wire["anim"] = "idle"
         wire["ref"] = self.handle_of(row["id"])
         self.live[row["id"]] = wire

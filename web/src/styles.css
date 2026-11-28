@@ -1363,6 +1363,14 @@ footer {
 .inline-form input:not([type=range]) { margin-bottom:0; flex:1; min-width:0 }
 .inline-form .button { padding:11px 14px; white-space:nowrap }
 .world-list { display:flex; flex-direction:column; gap:6px; margin-bottom:18px }
+.world-row { display:flex; align-items:center; gap:6px }
+.world-row .world-link { flex:1; min-width:0 }
+.world-confirm { padding:10px 12px; border:1px solid #e7b8ae; border-radius:8px; background:#fff7f5 }
+.world-confirm p { margin:0 0 10px; font-size:14px }
+.world-confirm-actions { display:flex; gap:8px }
+.world-confirm-actions .button { padding:8px 14px; min-height:36px }
+.button.danger { background:#b3402f; border-color:#b3402f; color:#fff }
+.button.danger:hover:enabled { background:#9a3527 }
 .world-link { display:flex; justify-content:space-between; gap:12px; padding:10px 12px; border:1px solid var(--line); border-radius:8px; text-decoration:none; color:inherit; background:#fff }
 .world-link small { color:var(--muted) }
 .member-list { list-style:none; padding:0; margin:0 0 16px; display:flex; flex-direction:column; gap:6px }
@@ -1416,3 +1424,16 @@ footer {
 .requisites dd { margin:0; overflow-wrap:anywhere }
 .requisites a { text-decoration:underline; text-underline-offset:4px }
 @media(max-width:520px) { .requisites { grid-template-columns:1fr; gap:0 } .requisites dd { margin-bottom:8px } }
+
+.alive-description-label { flex-basis:100%; display:grid; gap:4px; padding:4px 6px; font-size:12px; color:var(--muted) }
+.alive-description { width:100%; min-width:220px; resize:vertical; max-height:160px; border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; color:var(--ink) }
+
+/* Prepared drawing geometry remains available while its performance plays. */
+.parts-preview { position: absolute; z-index: 12; top: 12px; right: 12px; width: min(280px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; border: 1px solid #d9ded5; border-radius: 14px; background: #fff; box-shadow: 0 4px 20px #25272220; }
+.parts-preview[hidden] { display: none; }
+.parts-preview summary { cursor: pointer; padding: 12px; font-weight: 700; }
+.parts-preview-content { padding: 0 12px 12px; }
+.parts-preview svg { display: block; width: 100%; max-height: 260px; border: 1px solid #e5e8e1; border-radius: 8px; }
+.parts-preview-help { margin: 8px 0; font-size: 12px; color: #56604f; }
+.parts-preview-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.parts-preview-option[aria-pressed=true] { background: #edf4e5; }
