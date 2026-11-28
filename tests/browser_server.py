@@ -9,6 +9,7 @@ import json
 
 import httpx
 import uvicorn
+from fastapi import Request
 from PIL import Image
 
 from app.alive.choreography import DrawingParts, Motion
@@ -173,6 +174,16 @@ if __name__ == "__main__":
         )
         state.sim.send({"op": "freeze", "canvas": "world", "frozen": frozen})
         await state.realtime.frozen("world", frozen)
+        return {"ok": True}
+
+    @application.post("/_test/plus")
+    async def plus(request: Request):
+        # Plus for the signed-in caller without the Robokassa round trip (scenarios.spec.js
+        # covers that). Only this Playwright server has the route.
+        state = application.state
+        session = state.repo.cookie_session(request.cookies.get("cp_session"))
+        assert session and session["user_id"], "sign in first"
+        state.repo.activate_subscription(session["user_id"], state.billing.now() + 30 * 86_400_000, None)
         return {"ok": True}
 
     @application.post("/_test/restart-sim")

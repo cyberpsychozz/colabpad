@@ -80,12 +80,19 @@ Test runs: [`reports/`](reports/).
   and its sheets were reviewed by eye, but in the browser only drawings typed through the
   manual grid (no parts, so they hop) were seen.
 - §12.2/3/4/7 in a browser (behaviour over minutes): unit-tested per ● cell instead.
+- Live cursors in private worlds (§12.18): seen in two desktop browsers. Not measured with many
+  players at once (each move is a few SQLite reads and one emit per viewer), and on touch
+  screens a cursor is only sent while a finger moves over the canvas.
 
 - The legal pages (§9b) are written by an engineer from Robokassa's and Yandex's checklists,
   not by a lawyer. Worth a read before moderation, especially the refund terms (unused whole
   days, within 10 days) in `/offer` §4, which are a business decision.
 
 ## Open questions for the human
+
+- **Deleted private worlds can't be restored.** Deleting only sets `canvas.deleted_at` (strokes
+  stay, as they always do), but there is no undelete in the API or the UI; bringing one back is
+  a manual database edit. Worth deciding whether owners should get a restore or a grace period.
 
 - **Seller details are blank.** Create `config/legal.yaml` on the server from
   `config/legal.example.yaml` (full name, ИНН, support e-mail, phone; `docs/deploy.md` §9) before sending the site to Robokassa or РСЯ moderation; until then the

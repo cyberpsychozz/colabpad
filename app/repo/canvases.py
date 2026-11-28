@@ -58,7 +58,7 @@ class CanvasRepo:
     ROLES = ("none", "viewer", "player", "editor")
 
     def role_of(self, canvas: dict[str, Any], session: dict[str, Any] | None) -> str:
-        """Owner is editor; explicit member role overrides the link role.
+        """Owner is editor; otherwise the better of the link role and the member role.
 
         A frozen world lets everyone watch and nothing more."""
         user_id = session.get("user_id") if session else None
@@ -73,7 +73,8 @@ class CanvasRepo:
                 if user_id
                 else None
             )
-            role = row["role"] if row else canvas["link_role"]
+            member = row["role"] if row else "none"
+            role = max(canvas["link_role"], member, key=self.ROLES.index)
         if canvas["frozen"] and role != "none":
             return "viewer"
         return role

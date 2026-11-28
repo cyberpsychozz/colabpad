@@ -166,7 +166,8 @@ def access_router() -> APIRouter:
         owned(request, canvas_id, session)
         if not request.app.state.repo.remove_member(canvas_id, user_id):
             raise AppError("NOT_FOUND")
-        await request.app.state.realtime.kick(canvas_id, user_id)
+        # Recheck, not kick: the link role may still let them watch or play.
+        await request.app.state.realtime.recheck(canvas_id)
         return Response(status_code=204)
 
     return router

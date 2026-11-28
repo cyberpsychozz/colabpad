@@ -4,7 +4,6 @@ import asyncio
 import json
 import logging
 import math
-import zlib
 from collections.abc import Callable
 from typing import Any
 
@@ -54,7 +53,8 @@ class Realtime:
         self.write_lock = asyncio.Lock()
         self.locales: dict[str, str] = {}
         self.sessions: dict[str, str] = {}
-        self.cursors_meta: dict[str, tuple[str, str]] = {}
+        self.cursors_meta: dict[str, tuple[int, str, bool]] = {}  # sid → (n, color, owner)
+        self.cursor_sent: dict[str, float] = {}
         self.sim: Any = None  # the SimBridge, once started
         self.sio.on("connect", self.connect)
         self.sio.on("viewport:set", self.viewport)
@@ -283,50 +283,47 @@ class Realtime:
 
         return await self.guarded(sid, "Stroke submission", handle)
 
+    CURSOR_COLORS = ("#e11d48", "#2563eb", "#059669", "#d97706", "#7c3aed", "#db2777", "#0891b2", "#65a30d")
+    CURSOR_INTERVAL_S = 0.04  # the client sends at most every 50 ms
+
     async def cursor(self, sid: str, data: Any) -> None:
-        """Broadcast a user's pointer position to other viewers on the same canvas."""
+        """Broadcast a player's pointer to the other viewers of the same private canvas.
+
+        A cursor carries no name or e-mail: viewers label it "Host" or "Guest {n}" themselves."""
         canvas_id = self.rooms.canvas_of(sid)
         if not canvas_id or not isinstance(data, dict):
             return
+        x, y = data.get("x"), data.get("y")
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (x, y)):
+            return
+        now = asyncio.get_running_loop().time()
+        if now - self.cursor_sent.get(sid, -math.inf) < self.CURSOR_INTERVAL_S:
+            return
+        self.cursor_sent[sid] = now
         repo = self.get_repo()
         canvas = repo.get_canvas(canvas_id)
         if canvas["kind"] != "private":
             return
-        role = repo.role_of(canvas, repo.get_session(self.sessions.get(sid)))
+        session = repo.get_session(self.sessions.get(sid))
+        role = repo.role_of(canvas, session)
         if self.ROLES.index(role) < self.ROLES.index("player"):
             return
-        x, y = data.get("x"), data.get("y")
-        if not (isinstance(x, (int, float)) and isinstance(y, (int, float)) and math.isfinite(x) and math.isfinite(y)):
-            return
+        peers = [peer for peer, (watched, _) in self.rooms.viewports.items() if watched == canvas_id and peer != sid]
         meta = self.cursors_meta.get(sid)
         if meta is None:
-            session = repo.get_session(self.sessions.get(sid))
-            raw = None
-            if session and session.get("user_id"):
-                row = repo.db.execute("SELECT email FROM app_user WHERE id=?", (session["user_id"],)).fetchone()
-                if row:
-                    raw = row["email"].split("@")[0]
-            if not raw:
-                raw = (session.get("nickname") if session else None) or (
-                    "Гость" if self.locales.get(sid) == "ru" else "Guest"
-                )
-            palette = ("#e11d48", "#2563eb", "#059669", "#d97706", "#7c3aed", "#db2777", "#0891b2", "#65a30d")
-            used = {
-                m[1]
-                for peer, (watched, _) in self.rooms.viewports.items()
-                if watched == canvas_id and peer != sid and (m := self.cursors_meta.get(peer)) is not None
-            }
-            color = next((c for c in palette if c not in used), palette[zlib.crc32(sid.encode()) % len(palette)])
-            meta = self.cursors_meta[sid] = (raw[:14], color)
-        name, color = meta
-        payload = {"id": sid, "x": float(x), "y": float(y), "name": name, "color": color, "role": role}
-        for peer, (watched, _) in list(self.rooms.viewports.items()):
-            if watched == canvas_id and peer != sid:
-                await self.sio.emit("cursor:move", payload, to=peer)
+            taken = {self.cursors_meta[peer][0] for peer in peers if peer in self.cursors_meta}
+            n = next(i for i in range(1, len(taken) + 2) if i not in taken)
+            owner = bool(session and session.get("user_id") and session["user_id"] == canvas["owner_user_id"])
+            meta = self.cursors_meta[sid] = (n, self.CURSOR_COLORS[(n - 1) % len(self.CURSOR_COLORS)], owner)
+        n, color, owner = meta
+        payload = {"id": sid, "x": float(x), "y": float(y), "n": n, "color": color, "owner": owner, "role": role}
+        for peer in peers:
+            await self.sio.emit("cursor:move", payload, to=peer)
 
     async def disconnect(self, sid: str, reason: str | None = None) -> None:
         canvas_id = self.rooms.canvas_of(sid)
         self.cursors_meta.pop(sid, None)
+        self.cursor_sent.pop(sid, None)
         if canvas_id:
             for peer, (watched, _) in list(self.rooms.viewports.items()):
                 if watched == canvas_id and peer != sid:

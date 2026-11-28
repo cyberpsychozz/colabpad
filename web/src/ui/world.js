@@ -17,6 +17,7 @@ import { brand, languageSwitch, refreshLanguageSwitch } from './chrome.js';
 import { mountAds } from './gate.js';
 import { shareButton } from './share.js';
 import { element, localize, toast } from './dom.js';
+import { cursorLabel } from './cursors.js';
 import { createTools } from './tools.js';
 
 const LASSO_MAX_POINTS = 500;
@@ -186,7 +187,7 @@ export async function openWorld(root, canvasId) {
         ctx.lineTo(sx + 5, sy + 12);
         ctx.closePath();
         ctx.fill();
-        const label = `${c.role === 'editor' ? '✎ ' : '▶ '}${c.name}`;
+        const label = cursorLabel(c);
         const padX = 6, w = ctx.measureText(label).width + padX * 2;
         ctx.beginPath();
         ctx.roundRect(sx + 10, sy + 10, w, 20, 6);
@@ -242,9 +243,11 @@ export async function openWorld(root, canvasId) {
   const canPlay = config.role === 'editor' || config.role === 'player';
   if (config.kind === 'private') {
     showCursors = true;
-    cursorBtn = element('button', { class: 'button quiet', type: 'button', onclick: () => {
+    // data-i18n, so a language switch relabels it (localize(page) on locale change).
+    cursorBtn = element('button', { class: 'button quiet', type: 'button', 'data-i18n': 'cursors.hide', onclick: () => {
       showCursors = !showCursors;
-      cursorBtn.textContent = t(showCursors ? 'cursors.hide' : 'cursors.show');
+      cursorBtn.dataset.i18n = showCursors ? 'cursors.hide' : 'cursors.show';
+      cursorBtn.textContent = t(cursorBtn.dataset.i18n);
       schedule();
     } }, t('cursors.hide'));
     bar.insertBefore(cursorBtn, bar.children[2]);

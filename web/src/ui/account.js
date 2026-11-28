@@ -135,31 +135,44 @@ async function fillWorlds(box, plus) {
     try { await fn(); await fillWorlds(box, plus); }
     catch (error) { problem.textContent = errorText(error.code, error.details); }
   };
+  // Delete and leave can't be taken back by this user: ask in the row itself first.
+  const confirmRow = (rowEl, world, question, yes, action) => {
+    const cancel = element('button', { class: 'button', type: 'button', 'data-i18n': 'account.cancel', onclick: () => fillWorlds(box, plus) });
+    const sure = element('div', { class: 'world-confirm', role: 'alertdialog', 'aria-label': t(question, { title: world.title || world.id }) },
+      element('p', {}, t(question, { title: world.title || world.id })),
+      element('div', { class: 'world-confirm-actions' },
+        element('button', { class: 'button danger', type: 'button', 'data-i18n': yes, onclick: () => run(action) }), cancel));
+    rowEl.replaceWith(sure);
+    localize(sure);
+    cancel.focus();
+  };
   const row = (world, owned) => {
     const link = element('a', { class: 'world-link', href: `/p/${world.id}` },
       element('span', {}, world.title || world.id),
       element('small', {}, world.frozen ? t('account.frozen') : t(`roles.${world.role}`)));
-    const controls = owned
-      ? [
-          element('button', { class: 'icon-button small', type: 'button', 'aria-label': t('account.rename'), onclick: () => {
-            const input = element('input', { type: 'text', maxlength: 60, required: true, value: world.title || '' });
-            const form = element('form', { class: 'inline-form', onsubmit: event => {
-              event.preventDefault();
-              run(() => patchWorld(world.id, input.value.trim()));
-            } }, input, element('button', { class: 'button primary', type: 'submit' }, '✓'),
-            element('button', { class: 'button', type: 'button', onclick: () => fillWorlds(box, plus) }, '×'));
-            link.parentElement.replaceWith(form);
-            input.focus();
-          } }, '✎'),
-          element('button', { class: 'icon-button small', type: 'button', 'aria-label': t('account.delete'), onclick: () => run(() => deleteWorld(world.id)) }, '×'),
-        ]
-      : [
-          element('button', { class: 'icon-button small', type: 'button', 'aria-label': t('account.leave'), onclick: () => run(async () => {
-            await leaveWorld(world.id);
-            if (location.pathname === `/p/${world.id}`) location.replace('/w');
-          }) }, '×'),
-        ];
-    return element('div', { class: 'world-row' }, link, ...controls);
+    const rowEl = element('div', { class: 'world-row' }, link);
+    const rename = () => {
+      const input = element('input', { type: 'text', maxlength: 60, required: true, value: world.title || '', 'aria-label': t('account.rename') });
+      const form = element('form', { class: 'inline-form', onsubmit: event => {
+        event.preventDefault();
+        run(() => patchWorld(world.id, input.value.trim()));
+      } }, input,
+      element('button', { class: 'button primary', type: 'submit', 'data-i18n-label': 'account.save' }, '✓'),
+      element('button', { class: 'button', type: 'button', 'data-i18n-label': 'account.cancel', onclick: () => fillWorlds(box, plus) }, '×'));
+      rowEl.replaceWith(form);
+      localize(form);
+      input.focus();
+    };
+    const button = (label, glyph, onclick) =>
+      element('button', { class: 'icon-button small', type: 'button', 'data-i18n-label': label, 'data-i18n-title': label, onclick }, glyph);
+    rowEl.append(...(owned
+      ? [button('account.rename', '✎', rename),
+         button('account.delete', '🗑', () => confirmRow(rowEl, world, 'account.deleteConfirm', 'account.deleteYes', () => deleteWorld(world.id)))]
+      : [button('account.leave', '↩', () => confirmRow(rowEl, world, 'account.leaveConfirm', 'account.leaveYes', async () => {
+          await leaveWorld(world.id);
+          if (location.pathname === `/p/${world.id}`) location.replace('/w');
+        }))]));
+    return rowEl;
   };
   const rows = [
     ...list.owned.map(w => row(w, true)),

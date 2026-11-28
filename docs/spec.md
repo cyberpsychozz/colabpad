@@ -420,7 +420,7 @@ preserves the total clock and fixed origin, including a saved inter-cycle pause.
 - JSON is stored as TEXT
 - every enum gets a CHECK constraint
 - `PRAGMA foreign_keys=ON`
-- A database from another schema version (`PRAGMA user_version`) is refused at startup with a clear error. The one migration (`app/db.py`) takes version 2 to 3 (YooKassa → Robokassa): `payment` is renamed `payment_yookassa` and kept, `subscription.yk_payment_method_id` becomes an empty `parent_inv_id`, and everything else is untouched.
+- A database from another schema version (`PRAGMA user_version`) is refused at startup with a clear error. The migrations (`app/db.py`) run in order on the first start: 2 → 3 (YooKassa → Robokassa): `payment` is renamed `payment_yookassa` and kept, `subscription.yk_payment_method_id` becomes an empty `parent_inv_id`; 3 → 4 adds the empty `canvas.deleted_at` (soft delete of private worlds). Everything else is untouched.
 
 ```sql
 CREATE TABLE app_user (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, display_name TEXT,
@@ -443,6 +443,7 @@ CREATE TABLE canvas (id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('wo
   link_role TEXT NOT NULL CHECK (link_role IN ('none','viewer','player','editor')),
   frozen INTEGER NOT NULL DEFAULT 0, bounds_w INTEGER NOT NULL, bounds_h INTEGER NOT NULL,
   stroke_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+  deleted_at INTEGER /* set once, by the owner's delete; never cleared */,
   CHECK (kind = 'world' OR owner_user_id IS NOT NULL));
 CREATE TABLE canvas_member (canvas_id TEXT REFERENCES canvas(id), user_id TEXT REFERENCES app_user(id),
   role TEXT CHECK (role IN ('viewer','player','editor')), invited_by TEXT, created_at INTEGER,
@@ -483,6 +484,7 @@ CREATE TABLE metric (key TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0);
 **Rules:**
 - Effective role = owner ? `editor` : `max(link_role, member.role)`. If the canvas is frozen, every role is downgraded to `viewer`.
 - The shared world (`kind=world`, created at startup if missing) gives `editor` to everyone.
+- Deleting a private world sets `deleted_at`, sets `link_role` to `none` and removes its `canvas_member` rows in one transaction. Its strokes, fates and entities stay (they are never deleted), but a deleted world is gone everywhere else: 404 on every route, absent from the lists and the billing freeze pass, and dropped from the simulation (`op: drop`). There is no undelete.
 - Robokassa's ResultURL is idempotent via `payment.inv_id UNIQUE`: only a `pending` payment can settle.
 - Invoice numbers are ours: `max(last inv_id + 1, unix seconds)`, so they never repeat for the shop, even after a fresh database.
 
@@ -601,7 +603,10 @@ Walk cycles can be reviewed without spending money: `scripts/vlm_accuracy.py --f
 | POST `/api/alive/{jobId}/choice` | author | `{type}` → 200 |
 | GET / PUT `/api/canvases/{id}/access` | owner | `{linkRole}` |
 | POST `/api/canvases/{id}/members` | owner | `{email, role}` → 201 (invite mail) |
-| PATCH / DELETE `/api/canvases/{id}/members/{userId}` | owner | `{role}` / — |
+| PATCH `/api/canvases/{id}` | owner, private world | `{title}` (trimmed, non-empty) → the world's list entry |
+| DELETE `/api/canvases/{id}` | owner, private world | → 204; open sockets get `canvas:kicked` (§5 rules) |
+| PATCH / DELETE `/api/canvases/{id}/members/{userId}` | owner | `{role}` / — ; open sockets are rechecked at once (`Realtime.recheck`) |
+| DELETE `/api/canvases/{id}/members/me` | a member (not the owner) | → 204; the member's open sockets get `canvas:kicked` |
 | GET `/api/me/events?since=` | anyone | events (since unix ms) whose actors include an entity the caller's session or account brought to life, or a child of one; 100 per page, `next` for paging |
 | POST `/api/billing/checkout` | logged in | `{plan:"plus_month"\|"plus_year"}` → `{paymentUrl}` (a signed Robokassa link) |
 | GET / POST `/api/billing/result` | Robokassa | ResultURL (form fields `OutSum`, `InvId`, `SignatureValue`, `Shp_*`…) → `text/plain` `OK<InvId>`. **Trusted only if signed with password #2** + IP allowlist (`result_ips` in `config/billing.yaml`); bad signature → 400 |
@@ -626,13 +631,18 @@ Walk cycles can be reviewed without spending money: `scripts/vlm_accuracy.py --f
 | s→c | `world:snapshot` / `world:delta` / `world:event` | §7 | |
 | s→c | `control:granted` / `control:revoked` | `{vehicleId, until}` / `{reason}` | |
 | s→c | `canvas:frozen` | `{frozen}`; clients reload | |
+| s→c | `canvas:role` | `{role}` after an access change that leaves the socket some access; the client reloads if its role changed | |
+| s→c | `canvas:kicked` | `{canvasId}` before the server disconnects a socket that lost access; the client goes to `/w` | |
+| c→s | `cursor:move` | `{x, y}` world coords, finite | ≤ 20/s (server drops faster), private worlds, role ≥ player |
+| s→c | `cursor:move` | `{id, x, y, n, color, owner, role}` to the other sockets watching the same private world. **No name or e-mail:** the viewer labels it `cursors.host` or `cursors.guest` (`Guest {n}`); `n` is the lowest number free on that world | |
+| s→c | `cursor:leave` | `{id}` when that socket disconnects or drops below player | |
 
 **Roles:**
 - **viewer:** watches.
 - **player:** can pet, push, drag and drive; no drawing and no ALIVE.
 - **editor:** everything.
 
-Draggable types are `food`, `explosive`, `remote` and `doodle`. Roles are checked **server-side** on every call and event. Losing access disconnects the socket (`Realtime.recheck`).
+Draggable types are `food`, `explosive`, `remote` and `doodle`. Roles are checked **server-side** on every call and event. Every access change (link role, member added, changed or removed, world deleted) runs `Realtime.recheck`: a socket left below player loses its driving lease and its cursor, one left with no access gets `canvas:kicked` and is disconnected, the others get `canvas:role`.
 
 **Reconnect:** backoff 1, 2, 4 s …; the client's outbox resends unacknowledged strokes (deduped by `clientId`). Each subscribed chunk resyncs from a **watermark**, the `lastSeq` of its last fetch (`afterSeq=watermark`), since `seq` is per canvas and sparse within a chunk; live events above it are applied idempotently. A socket error `NOT_JOINED` tells the client to resubscribe.
 
@@ -783,6 +793,8 @@ forms in RU and one/other in EN; the table shows the RU one/few/many endings.
 | Chooser | — | top-3 chips + `choose.other` (grid of 13) | auto-pick #1 after 20 s | — |
 | Control | — | `control.driving`, WASD or virtual joystick, `control.release` | `control.taken` / `control.unbound` | — |
 | Share | spinner | member added | invite failed | `share.empty` |
+| My worlds (account dialog) | — | owned worlds with rename ✎ and delete 🗑, shared ones with leave ↩; delete and leave turn the row into a question (`account.deleteConfirm` / `account.leaveConfirm`) with a confirm and a cancel button | `form-error` under the list | `account.noWorlds` / `account.worldsNeedPlus` |
+| Cursors (private worlds) | — | other players' pointers as coloured arrows tagged `✎`/`▶` + host/guest; `cursors.hide` / `cursors.show` toggles them; a cursor idle for 6 s fades | — | — |
 | Plans / pay | redirecting… | `plan.active` (ads vanish) | `err.PAYMENT_FAILED` | — |
 
 **Hand tool:** click pets (or claims a remote), double click pushes, drag carries.
@@ -811,8 +823,8 @@ forms in RU and one/other in EN; the table shows the RU one/few/many endings.
 
 ## 12. Acceptance scenarios (two browser clients; once in RU and once in EN)
 
-`web/e2e/scenarios.spec.js` and `web/e2e/generated.spec.js` (`npm run e2e`) automate
-parts of 1, 5, 6, 8, 9, 14 and 17 (with a lower quota for 9). The rest are walked by hand or covered by unit tests. What was last walked,
+`web/e2e/scenarios.spec.js`, `web/e2e/generated.spec.js` and `web/e2e/private.spec.js` (`npm run e2e`) automate
+parts of 1, 5, 6, 8, 9, 14 and 17 (with a lower quota for 9), and `web/e2e/private.spec.js` automates 18. The rest are walked by hand or covered by unit tests. What was last walked,
 and what wasn't: [`reports/scenario-run.md`](reports/scenario-run.md) and [`status.md`](status.md).
 
 1. An anonymous user opens `/w` and lands near activity. They pan and zoom across a big world, draw a cow, a pond and an apple tree, and press **ОЖИВИ** (or **ALIVE** in EN) on each. Both clients see the goo and then the objects, with name tags in each client's own language.
@@ -841,3 +853,9 @@ and what wasn't: [`reports/scenario-run.md`](reports/scenario-run.md) and [`stat
     failures leave strokes intact and return the lasso for editing. Blank descriptions
     continue through the ordinary ALIVE flow. See `web/e2e/generated.spec.js` and
     `tests/test_generated_alive.py` (fake providers, no real-provider quality claim).
+18. Private world lifecycle: a Plus host (EN) creates a world and invites a guest (RU) as
+    a player. Each sees the other's cursor, tagged «Хозяин» / "Guest 1" in their own language,
+    and no e-mail reaches either browser; hiding cursors removes them. Removing the guest
+    sends their open page to `/w` at once. The host renames the world; the guest's leave and
+    the host's delete each ask first, and cancel changes nothing. Deleting sends a viewer on
+    the world's page to `/w`, and the world answers 404.

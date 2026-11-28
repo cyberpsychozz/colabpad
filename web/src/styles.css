@@ -1365,6 +1365,12 @@ footer {
 .world-list { display:flex; flex-direction:column; gap:6px; margin-bottom:18px }
 .world-row { display:flex; align-items:center; gap:6px }
 .world-row .world-link { flex:1; min-width:0 }
+.world-confirm { padding:10px 12px; border:1px solid #e7b8ae; border-radius:8px; background:#fff7f5 }
+.world-confirm p { margin:0 0 10px; font-size:14px }
+.world-confirm-actions { display:flex; gap:8px }
+.world-confirm-actions .button { padding:8px 14px; min-height:36px }
+.button.danger { background:#b3402f; border-color:#b3402f; color:#fff }
+.button.danger:hover:enabled { background:#9a3527 }
 .world-link { display:flex; justify-content:space-between; gap:12px; padding:10px 12px; border:1px solid var(--line); border-radius:8px; text-decoration:none; color:inherit; background:#fff }
 .world-link small { color:var(--muted) }
 .member-list { list-style:none; padding:0; margin:0 0 16px; display:flex; flex-direction:column; gap:6px }

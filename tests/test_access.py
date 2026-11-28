@@ -72,13 +72,13 @@ def test_rest_role_matrix(application: FastAPI, client: TestClient) -> None:
     assert guest.get("/api/canvases").json()["shared"][0]["id"] == world
     assert client.post(f"/api/canvases/{world}/members", json={"email": "host@example.org", "role": "player"}).status_code == 400
 
-    # Explicit member role overrides the link role (even if the link role is higher).
+    # Promote to editor, then a link role above the member role wins too.
     changed = client.patch(f"/api/canvases/{world}/members/{friend['id']}", json={"role": "editor"})
     assert changed.json()["members"] == [{"userId": friend["id"], "email": "friend@example.org", "role": "editor"}]
     assert can(guest) == (200, 200, 422)
     client.patch(f"/api/canvases/{world}/members/{friend['id']}", json={"role": "viewer"})
     client.put(f"/api/canvases/{world}/access", json={"linkRole": "editor"})
-    assert can(guest) == (200, 200, 403) and can(stranger) == (200, 200, 422)
+    assert can(guest) == (200, 200, 422) and can(stranger) == (200, 200, 422)
 
     # Removing the member and closing the link shuts the world again.
     assert client.delete(f"/api/canvases/{world}/members/{friend['id']}").status_code == 204
@@ -212,3 +212,79 @@ def test_kick_emits_and_disconnects_member(application: FastAPI, client: TestCli
     realtime.sio.emit.assert_awaited_once_with("canvas:kicked", {"canvasId": world}, to="guest")
     realtime.sio.disconnect.assert_awaited_once_with("guest")
 
+
+def sockets(application: FastAPI, **clients: TestClient) -> Any:
+    """Pretend each named client has a socket watching nothing yet; emits are recorded."""
+    realtime, repo = application.state.realtime, application.state.repo
+    realtime.sio.emit = AsyncMock()
+    realtime.sio.disconnect = AsyncMock()
+    for sid, who in clients.items():
+        realtime.sessions[sid] = repo.cookie_session(who.cookies["cp_session"])["id"]
+    return realtime
+
+
+def test_cursors_name_nobody_and_reach_only_the_same_private_world(application: FastAPI, client: TestClient) -> None:
+    host, world = make_world(application, client)
+    guest, watcher = browser(application), browser(application)
+    sign_in(application, guest, "ivan.petrov@example.org")
+    client.post(f"/api/canvases/{world}/members", json={"email": "ivan.petrov@example.org", "role": "player"})
+    client.put(f"/api/canvases/{world}/access", json={"linkRole": "viewer"})
+    watcher.get(f"/api/canvases/{world}")
+    realtime = sockets(application, owner=client, guest=guest, watcher=watcher, other=watcher)
+    for sid in ("owner", "guest", "watcher"):
+        realtime.rooms.viewports[sid] = (world, frozenset())
+    realtime.rooms.viewports["other"] = ("world", frozenset())
+
+    asyncio.run(realtime.cursor("guest", {"x": 10, "y": 20.5}))
+    sent = {call.kwargs["to"]: call.args for call in realtime.sio.emit.await_args_list}
+    assert set(sent) == {"owner", "watcher"}  # not back to itself, not to another canvas
+    event, data = sent["owner"]
+    assert event == "cursor:move"
+    assert data == {"id": "guest", "x": 10.0, "y": 20.5, "n": 1, "color": realtime.CURSOR_COLORS[0], "owner": False, "role": "player"}
+    assert "ivan" not in str(data) and "example" not in str(data)  # no e-mail, not even its local part
+
+    # Faster than the client's own 50 ms is dropped; the owner gets the next number and is marked.
+    realtime.sio.emit.reset_mock()
+    asyncio.run(realtime.cursor("guest", {"x": 11, "y": 21}))
+    assert realtime.sio.emit.await_count == 0
+    asyncio.run(realtime.cursor("owner", {"x": 1, "y": 1}))
+    owner = realtime.sio.emit.await_args_list[0].args[1]
+    assert (owner["n"], owner["owner"], owner["role"]) == (2, True, "editor")
+
+    # A viewer's pointer and bad coordinates go nowhere; the shared world has no cursors.
+    realtime.sio.emit.reset_mock()
+    for sid, data in (("watcher", {"x": 1, "y": 1}), ("owner", {"x": float("nan"), "y": 1}), ("owner", {"x": True, "y": 1}), ("other", {"x": 1, "y": 1})):
+        realtime.cursor_sent.clear()
+        asyncio.run(realtime.cursor(sid, data))
+    assert realtime.sio.emit.await_count == 0
+
+    # Leaving tells the others to drop the cursor.
+    asyncio.run(realtime.disconnect("guest"))
+    assert ("cursor:leave", {"id": "guest"}) in [call.args for call in realtime.sio.emit.await_args_list]
+
+
+def test_removing_a_member_keeps_what_the_link_gives(application: FastAPI, client: TestClient) -> None:
+    _, world = make_world(application, client)
+    guest, stranger = browser(application), browser(application)
+    friend = sign_in(application, guest, "friend@example.org")
+    client.post(f"/api/canvases/{world}/members", json={"email": "friend@example.org", "role": "editor"})
+    client.put(f"/api/canvases/{world}/access", json={"linkRole": "player"})
+    realtime = sockets(application, guest=guest)
+    realtime.rooms.viewports["guest"] = (world, frozenset())
+
+    # The better role wins: a viewer member still plays through a player link.
+    client.patch(f"/api/canvases/{world}/members/{friend['id']}", json={"role": "viewer"})
+    assert guest.get(f"/api/canvases/{world}").json()["role"] == "player"
+    realtime.sio.emit.reset_mock()
+    assert client.delete(f"/api/canvases/{world}/members/{friend['id']}").status_code == 204
+    realtime.sio.emit.assert_awaited_once_with("canvas:role", {"role": "player"}, to="guest")
+    realtime.sio.disconnect.assert_not_awaited()
+
+    # With the link closed, losing access disconnects the socket.
+    client.post(f"/api/canvases/{world}/members", json={"email": "friend@example.org", "role": "player"})
+    realtime.sio.emit.reset_mock()
+    client.put(f"/api/canvases/{world}/access", json={"linkRole": "none"})
+    client.delete(f"/api/canvases/{world}/members/{friend['id']}")
+    realtime.sio.emit.assert_any_await("canvas:kicked", {"canvasId": world}, to="guest")
+    realtime.sio.disconnect.assert_awaited_once_with("guest")
+    assert stranger.get(f"/api/canvases/{world}").status_code == 403
