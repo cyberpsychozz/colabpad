@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -52,12 +53,15 @@ class Realtime:
         self.write_lock = asyncio.Lock()
         self.locales: dict[str, str] = {}
         self.sessions: dict[str, str] = {}
+        self.cursors_meta: dict[str, tuple[int, str, bool]] = {}  # sid → (n, color, owner)
+        self.cursor_sent: dict[str, float] = {}
         self.sim: Any = None  # the SimBridge, once started
         self.sio.on("connect", self.connect)
         self.sio.on("viewport:set", self.viewport)
         self.sio.on("world:clock", self.clock)
         self.sio.on("stroke:add", self.add)
         self.sio.on("disconnect", self.disconnect)
+        self.sio.on("cursor:move", self.quiet(self.cursor))
         self.control = Control(self, config.limits)
         for event, handler in (
             ("entity:interact", self.control.interact),
@@ -91,10 +95,43 @@ class Realtime:
         repo = self.get_repo()
         return repo.role_of(repo.get_canvas(canvas_id), repo.get_session(self.sessions.get(sid)))
 
+    async def _revoke_if_held(self, sid: str, canvas_id: str) -> None:
+        held = self.control.lease_of(sid)
+        if held is not None and held[1].canvas_id == canvas_id:
+            await self.control.revoke(held[0], "released")
+
     async def recheck(self, canvas_id: str) -> None:
-        """Access changed: sockets that may no longer watch are dropped and must rejoin."""
+        """Access changed: drop sockets that lost view access and revoke driving leases below player."""
+        repo = self.get_repo()
+        try:
+            canvas = repo.get_canvas(canvas_id)
+        except AppError:
+            canvas = None
         for sid, (watched, _) in list(self.rooms.viewports.items()):
-            if watched == canvas_id and self.role(sid, canvas_id) == "none":
+            if watched == canvas_id:
+                role = repo.role_of(canvas, repo.get_session(self.sessions.get(sid))) if canvas else "none"
+                if self.ROLES.index(role) < self.ROLES.index("player"):
+                    await self._revoke_if_held(sid, canvas_id)
+                    if self.cursors_meta.pop(sid, None) is not None:
+                        for peer, (watched2, _) in list(self.rooms.viewports.items()):
+                            if watched2 == canvas_id and peer != sid:
+                                await self.sio.emit("cursor:leave", {"id": sid}, to=peer)
+                if role == "none":
+                    await self.sio.emit("canvas:kicked", {"canvasId": canvas_id}, to=sid)
+                    await self.sio.disconnect(sid)
+                else:
+                    await self.sio.emit("canvas:role", {"role": role}, to=sid)
+
+    async def kick(self, canvas_id: str, user_id: str) -> None:
+        """Immediately eject a user's active sockets from a private canvas."""
+        repo = self.get_repo()
+        for sid, (watched, _) in list(self.rooms.viewports.items()):
+            if watched != canvas_id:
+                continue
+            session = repo.get_session(self.sessions.get(sid))
+            if session and session.get("user_id") == user_id:
+                await self._revoke_if_held(sid, canvas_id)
+                await self.sio.emit("canvas:kicked", {"canvasId": canvas_id}, to=sid)
                 await self.sio.disconnect(sid)
 
     async def frozen(self, canvas_id: str, frozen: bool) -> None:
@@ -246,7 +283,51 @@ class Realtime:
 
         return await self.guarded(sid, "Stroke submission", handle)
 
+    CURSOR_COLORS = ("#e11d48", "#2563eb", "#059669", "#d97706", "#7c3aed", "#db2777", "#0891b2", "#65a30d")
+    CURSOR_INTERVAL_S = 0.04  # the client sends at most every 50 ms
+
+    async def cursor(self, sid: str, data: Any) -> None:
+        """Broadcast a player's pointer to the other viewers of the same private canvas.
+
+        A cursor carries no name or e-mail: viewers label it "Host" or "Guest {n}" themselves."""
+        canvas_id = self.rooms.canvas_of(sid)
+        if not canvas_id or not isinstance(data, dict):
+            return
+        x, y = data.get("x"), data.get("y")
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (x, y)):
+            return
+        now = asyncio.get_running_loop().time()
+        if now - self.cursor_sent.get(sid, -math.inf) < self.CURSOR_INTERVAL_S:
+            return
+        self.cursor_sent[sid] = now
+        repo = self.get_repo()
+        canvas = repo.get_canvas(canvas_id)
+        if canvas["kind"] != "private":
+            return
+        session = repo.get_session(self.sessions.get(sid))
+        role = repo.role_of(canvas, session)
+        if self.ROLES.index(role) < self.ROLES.index("player"):
+            return
+        peers = [peer for peer, (watched, _) in self.rooms.viewports.items() if watched == canvas_id and peer != sid]
+        meta = self.cursors_meta.get(sid)
+        if meta is None:
+            taken = {self.cursors_meta[peer][0] for peer in peers if peer in self.cursors_meta}
+            n = next(i for i in range(1, len(taken) + 2) if i not in taken)
+            owner = bool(session and session.get("user_id") and session["user_id"] == canvas["owner_user_id"])
+            meta = self.cursors_meta[sid] = (n, self.CURSOR_COLORS[(n - 1) % len(self.CURSOR_COLORS)], owner)
+        n, color, owner = meta
+        payload = {"id": sid, "x": float(x), "y": float(y), "n": n, "color": color, "owner": owner, "role": role}
+        for peer in peers:
+            await self.sio.emit("cursor:move", payload, to=peer)
+
     async def disconnect(self, sid: str, reason: str | None = None) -> None:
+        canvas_id = self.rooms.canvas_of(sid)
+        self.cursors_meta.pop(sid, None)
+        self.cursor_sent.pop(sid, None)
+        if canvas_id:
+            for peer, (watched, _) in list(self.rooms.viewports.items()):
+                if watched == canvas_id and peer != sid:
+                    await self.sio.emit("cursor:leave", {"id": sid}, to=peer)
         await self.control.disconnect(sid)
         self.rooms.drop(sid)
         self.locales.pop(sid, None)

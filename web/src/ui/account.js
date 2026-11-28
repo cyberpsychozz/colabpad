@@ -1,5 +1,5 @@
 // The account button and its dialog: sign in with an e-mailed code, plan, my worlds, sign out.
-import { ApiError, getWorlds, postLoginCode, postLogout, postVerifyCode, postWorld } from '../api.js';
+import { ApiError, deleteWorld, getWorlds, leaveWorld, patchWorld, postLoginCode, postLogout, postVerifyCode, postWorld } from '../api.js';
 import { getLocale, t } from '../i18n/i18n.js';
 import { currentMe } from '../me.js';
 import { element, localize, modal } from './dom.js';
@@ -129,19 +129,67 @@ function signedIn(body, me) {
 async function fillWorlds(box, plus) {
   let list;
   try { list = await getWorlds(); } catch (error) { box.replaceChildren(element('p', {}, errorText(error.code))); return; }
-  const link = world => element('a', { class: 'world-link', href: `/p/${world.id}` },
-    element('span', {}, world.title || world.id),
-    element('small', {}, world.frozen ? t('account.frozen') : t(`roles.${world.role}`)));
-  const rows = [...list.owned, ...list.shared].map(link);
-  const title = element('input', { type: 'text', maxlength: 60, required: true, 'data-i18n-label': 'account.newWorld', placeholder: t('account.newWorld') });
   const problem = element('p', { class: 'form-error', role: 'alert' });
+  const run = async fn => {
+    problem.textContent = '';
+    try { await fn(); await fillWorlds(box, plus); }
+    catch (error) { problem.textContent = errorText(error.code, error.details); }
+  };
+  // Delete and leave can't be taken back by this user: ask in the row itself first.
+  const confirmRow = (rowEl, world, question, yes, action) => {
+    const cancel = element('button', { class: 'button', type: 'button', 'data-i18n': 'account.cancel', onclick: () => fillWorlds(box, plus) });
+    const sure = element('div', { class: 'world-confirm', role: 'alertdialog', 'aria-label': t(question, { title: world.title || world.id }) },
+      element('p', {}, t(question, { title: world.title || world.id })),
+      element('div', { class: 'world-confirm-actions' },
+        element('button', { class: 'button danger', type: 'button', 'data-i18n': yes, onclick: () => run(action) }), cancel));
+    rowEl.replaceWith(sure);
+    localize(sure);
+    cancel.focus();
+  };
+  const row = (world, owned) => {
+    const link = element('a', { class: 'world-link', href: `/p/${world.id}` },
+      element('span', {}, world.title || world.id),
+      element('small', {}, world.frozen ? t('account.frozen') : t(`roles.${world.role}`)));
+    const rowEl = element('div', { class: 'world-row' }, link);
+    const rename = () => {
+      const input = element('input', { type: 'text', maxlength: 60, required: true, value: world.title || '', 'aria-label': t('account.rename') });
+      const form = element('form', { class: 'inline-form', onsubmit: event => {
+        event.preventDefault();
+        run(() => patchWorld(world.id, input.value.trim()));
+      } }, input,
+      element('button', { class: 'button primary', type: 'submit', 'data-i18n-label': 'account.save' }, '✓'),
+      element('button', { class: 'button', type: 'button', 'data-i18n-label': 'account.cancel', onclick: () => fillWorlds(box, plus) }, '×'));
+      rowEl.replaceWith(form);
+      localize(form);
+      input.focus();
+    };
+    const button = (label, glyph, onclick) =>
+      element('button', { class: 'icon-button small', type: 'button', 'data-i18n-label': label, 'data-i18n-title': label, onclick }, glyph);
+    rowEl.append(...(owned
+      ? [button('account.rename', '✎', rename),
+         button('account.delete', '🗑', () => confirmRow(rowEl, world, 'account.deleteConfirm', 'account.deleteYes', () => deleteWorld(world.id)))]
+      : [button('account.leave', '↩', () => confirmRow(rowEl, world, 'account.leaveConfirm', 'account.leaveYes', async () => {
+          await leaveWorld(world.id);
+          if (location.pathname === `/p/${world.id}`) location.replace('/w');
+        }))]));
+    return rowEl;
+  };
+  const rows = [
+    ...list.owned.map(w => row(w, true)),
+    ...list.shared.map(w => row(w, false)),
+  ];
+  const title = element('input', { type: 'text', maxlength: 60, required: true, 'data-i18n-label': 'account.newWorld', placeholder: t('account.newWorld') });
   const create = element('form', { class: 'inline-form', onsubmit: async event => {
     event.preventDefault();
     try { location.href = `/p/${(await postWorld(title.value.trim())).id}`; }
     catch (error) { problem.textContent = errorText(error.code, error.details); }
   } }, title, element('button', { class: 'button primary', type: 'submit', 'data-i18n': 'account.create' }));
-  box.replaceChildren(...rows,
+  const sharedWorldLink = location.pathname !== '/w'
+    ? [element('a', { class: 'world-link', href: '/w' }, element('span', { 'data-i18n': 'account.sharedWorld' }))]
+    : [];
+  box.replaceChildren(...sharedWorldLink, ...rows,
     !rows.length ? element('p', { class: 'small-note', 'data-i18n': plus ? 'account.noWorlds' : 'account.worldsNeedPlus' }) : '',
-    ...(plus && list.owned.length < list.max ? [create, problem] : []));
+    ...(plus && list.owned.length < list.max ? [create] : []),
+    problem);
   localize(box);
 }

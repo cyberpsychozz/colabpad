@@ -36,7 +36,8 @@ export class WorldSync {
       if (!this.stopped && this.store.applyFate(seqs, fate, entityId)) this.onChange();
     });
     for (const name of ['alive:goo', 'alive:progress', 'alive:parts', 'alive:choose', 'alive:failed', 'world:event',
-      'world:snapshot', 'world:delta', 'control:granted', 'control:revoked', 'canvas:frozen']) {
+      'world:snapshot', 'world:delta', 'control:granted', 'control:revoked', 'canvas:frozen',
+      'canvas:kicked', 'canvas:role', 'cursor:move', 'cursor:leave']) {
       this.socket.on(name, data => { if (!this.stopped) this.onEvent(name, data); });
     }
   }
