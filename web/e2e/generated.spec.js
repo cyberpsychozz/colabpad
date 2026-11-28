@@ -251,7 +251,13 @@ test('freeze, sleeping chunk and simulation-process recovery preserve progress',
   const paused = (await entity(c,e.id)).view.playback.elapsed;
   await c.page.waitForTimeout(500);
   expect((await entity(c,e.id)).view.playback.elapsed).toBe(paused);
+  // The client reloads itself when the frozen state changes (web/src/ui/world.js). That
+  // reload follows a socket event, so it can start after the API already reports
+  // playback; leaving before it lands lets the reload abort the next goto.
+  const reloaded = c.page.waitForEvent('load');
   expect((await c.page.request.post('/_test/freeze/false')).ok()).toBe(true);
+  await reloaded;
+  await expect(c.page.getByText('Connected', {exact:true})).toBeVisible();
   await expect.poll(async () => (await entity(c,e.id))?.view.playback.running).toBe(true);
   await c.page.goto('/');
   await expect.poll(async () => (await entity(c,e.id))?.view.playback.running).toBe(false);
