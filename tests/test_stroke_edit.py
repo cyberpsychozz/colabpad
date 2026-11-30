@@ -1,6 +1,9 @@
 import asyncio
+import sqlite3
 from unittest.mock import AsyncMock
 from uuid import uuid4
+
+import pytest
 
 from app.alive.select import select_strokes
 from tests.conftest import payload
@@ -41,3 +44,28 @@ def test_edits_are_owned_idempotent_and_do_not_override_fates(client, applicatio
     assert snapshot["strokes"] == [] and snapshot["ownSeqs"] == []
     assert snapshot["visibility"][0]["hidden"] is False
     assert snapshot["fates"][0]["fate"] == "destroyed"
+
+
+def test_visibility_edits_are_append_only(client, application):
+    state = application.state
+    realtime, repo = state.realtime, state.repo
+    realtime.sio.emit = AsyncMock()
+    realtime.sessions["author"] = repo.create_session("en")["id"]
+    realtime.rooms.set_viewport("author", "world", frozenset({(0, 0)}))
+
+    async def scenario():
+        ink = payload()
+        await realtime.add("author", ink)
+        await realtime.edit("author", {"canvasId": "world", "clientId": str(uuid4()), "hidden": True,
+                                       "strokeIds": [ink["clientId"]]})
+
+    asyncio.run(scenario())
+    for statement in (
+        "UPDATE stroke_edit SET hidden=0",
+        "DELETE FROM stroke_edit",
+        "UPDATE stroke_visibility SET seq=seq",
+        "DELETE FROM stroke_visibility",
+    ):
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            repo.db.execute(statement)
+    assert repo.static_seqs("world", [1]) == set()

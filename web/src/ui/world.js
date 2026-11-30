@@ -94,6 +94,7 @@ export async function openWorld(root, canvasId) {
     onClock: (serverTime, sent, received) => { entities.clock.sample(serverTime, sent, received); schedule(); },
     onChunk: (cx, cy, data) => entities.setChunk(cx, cy, data.entities),
     onError(code) { toast(t(has(`err.${code}`) ? `err.${code}` : 'canvas.unsaved')); schedule(); },
+    onEditSkipped() { toast(t('tool.editSkipped')); },
   });
   const editHistory = createStrokeHistory(action => sync.edit(action));
 
@@ -462,8 +463,9 @@ export async function openWorld(root, canvasId) {
       if (Math.hypot(screen[0] - fillStart[0], screen[1] - fillStart[1]) <= 6) {
         const { color, width } = tools.state;
         const points = fillAt({ camera, store, pending: sync.pendingStrokes(), point: camera.toWorld(...screen), color });
-        if (points?.length) saveDrawing([{ kind: 'fill', color, width, points }]);
+        if (Array.isArray(points) && points.length) saveDrawing([{ kind: 'fill', color, width, points }]);
         else if (points === null) toast(t('tool.fillOpen'));
+        else if (points === 'loading') toast(t('tool.fillLoading'));
       }
     } else if (mode === 'lasso' && lasso) finishLasso();
     else if (mode === 'entity' && grab) {

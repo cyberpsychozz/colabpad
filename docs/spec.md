@@ -99,9 +99,9 @@ on the server. The VLM has a
 - The world is split into **1024×1024 px chunks**. The shared world is **19 456 × 11 264 px (19 × 11 chunks)**, set in `config/limits.yaml` and re-applied at each startup.
 - **Every stroke lies in one chunk.** The client cuts strokes at chunk borders; the server rejects a stroke that spans two.
 - Line, rectangle and ellipse tools preview an outline while dragging and save it as ink on release. Shift constrains lines to 45° increments, rectangles to squares and ellipses to circles. The outline uses the current brush colour and width.
-- The brush and shape tools support solid, dashed and dotted lines. The bucket uses the visible static ink to fill enclosed regions in the current colour. The area must fit in the visible sample, up to 1024×1024 world pixels around the seed. Open regions receive no paint.
+- The brush and shape tools support solid, dashed and dotted lines. The bucket uses the visible static ink to fill enclosed regions in the current colour. The area must fit in the visible sample, up to 1024×1024 world pixels around the seed. Open regions receive no paint (`tool.fillOpen`). If a chunk under the sample has not loaded yet, nothing is painted and the player sees `tool.fillLoading`.
 - The stroke eraser hides touched static ink from the current browser session. Undo and redo operate on whole drawing or erasing gestures from the current tab, including their chunk fragments. A new gesture clears redo. Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, ⌘Z, and ⌘⇧Z are supported.
-- Visibility changes are broadcast and persist across reloads. The original stroke and any simulation fate remain immutable. Hidden ink is skipped by ALIVE and explosions, and ink locked for ALIVE cannot be edited.
+- Visibility changes are broadcast and persist across reloads. The original stroke and any simulation fate remain immutable. Hidden ink is skipped by ALIVE and explosions. Ink that is locked for ALIVE or already has a fate is left as it is; when an erase, undo or redo leaves any of its strokes unchanged, the player sees `tool.editSkipped`, and the history step still counts.
 - A client subscribes to **≤ 12 chunks** (the viewport plus a ring); zoom-out is limited so the viewport never needs more.
 
 ---
@@ -425,7 +425,7 @@ preserves the total clock and fixed origin, including a saved inter-cycle pause.
 - every enum gets a CHECK constraint
 - `PRAGMA foreign_keys=ON`
 - A database from another schema version (`PRAGMA user_version`) is refused at startup with a clear error. The migrations (`app/db.py`) run in order on the first start: 2 → 3 (YooKassa → Robokassa): `payment` is renamed `payment_yookassa` and kept, `subscription.yk_payment_method_id` becomes an empty `parent_inv_id`; 3 → 4 adds the empty `canvas.deleted_at` (soft delete of private worlds). Everything else is untouched.
-- The additive `stroke_edit` and `stroke_visibility` tables are created on startup. The first stores one append-only receipt per editor, canvas and operation UUID. The second links a receipt to each affected stroke. The highest edit ID determines visibility unless the stroke has a simulation fate.
+- The additive `stroke_edit` and `stroke_visibility` tables are created on startup. The first stores one append-only receipt per editor, canvas and operation UUID. The second links a receipt to each affected stroke. The highest edit ID determines visibility unless the stroke has a simulation fate. Triggers forbid updating or deleting rows in both tables.
 - Migration 4 → 5 adds `stroke.kind` and defaults existing strokes to `ink`. `marks` stores independent segments or dots as point pairs. `fill` stores filled rectangles as top-left and bottom-right point pairs. Each record stays in one chunk and uses the same append-only rules.
 
 ```sql
@@ -459,7 +459,7 @@ CREATE TABLE quota (subject TEXT, day TEXT, alive_used INTEGER NOT NULL DEFAULT 
 -- Strokes: append-only and IMMUTABLE. Points in world coords; every stroke lies in one chunk.
 CREATE TABLE stroke (id INTEGER PRIMARY KEY AUTOINCREMENT, canvas_id TEXT NOT NULL REFERENCES canvas(id),
   seq INTEGER NOT NULL, client_id TEXT NOT NULL, session_id TEXT, color TEXT NOT NULL, width REAL NOT NULL,
-  points TEXT NOT NULL, chunk_x INTEGER NOT NULL, chunk_y INTEGER NOT NULL, created_at INTEGER NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'ink' CHECK (kind IN ('ink','fill','marks')), points TEXT NOT NULL, chunk_x INTEGER NOT NULL, chunk_y INTEGER NOT NULL, created_at INTEGER NOT NULL,
   UNIQUE (canvas_id, seq), UNIQUE (canvas_id, client_id));
 CREATE INDEX stroke_chunk ON stroke (canvas_id, chunk_x, chunk_y, seq);
 -- A stroke's fate: append-only and IMMUTABLE. Forward only: (none) → consumed → fossil, or (none) → destroyed.
@@ -467,8 +467,15 @@ CREATE TABLE stroke_fate (canvas_id TEXT NOT NULL, seq INTEGER NOT NULL,
   fate TEXT NOT NULL CHECK (fate IN ('consumed','destroyed','fossil')), entity_id TEXT, at INTEGER NOT NULL,
   PRIMARY KEY (canvas_id, seq, fate), FOREIGN KEY (canvas_id, seq) REFERENCES stroke (canvas_id, seq));
 -- Current state = latest fate for (canvas_id, seq); no row = static.
--- Triggers: BEFORE UPDATE / BEFORE DELETE ON stroke and ON stroke_fate → RAISE(ABORT);
--- BEFORE INSERT ON stroke_fate enforces the forward-only transitions.
+-- Visibility edits (erase, undo, redo): append-only and IMMUTABLE. The highest edit_id wins.
+CREATE TABLE stroke_edit (id INTEGER PRIMARY KEY, canvas_id TEXT NOT NULL REFERENCES canvas(id),
+  session_id TEXT NOT NULL, client_id TEXT NOT NULL, hidden INTEGER NOT NULL CHECK (hidden IN (0, 1)),
+  UNIQUE (canvas_id, session_id, client_id));
+CREATE TABLE stroke_visibility (canvas_id TEXT NOT NULL, seq INTEGER NOT NULL,
+  edit_id INTEGER NOT NULL REFERENCES stroke_edit(id), PRIMARY KEY (canvas_id, seq, edit_id),
+  FOREIGN KEY (canvas_id, seq) REFERENCES stroke (canvas_id, seq));
+-- Triggers: BEFORE UPDATE / BEFORE DELETE ON stroke, stroke_fate, stroke_edit and
+-- stroke_visibility → RAISE(ABORT); BEFORE INSERT ON stroke_fate enforces the forward-only transitions.
 
 CREATE TABLE alive_job (id TEXT PRIMARY KEY, canvas_id TEXT, session_id TEXT, lasso TEXT, stroke_seqs TEXT,
   status TEXT CHECK (status IN ('queued','raster','classify','choose','rig','spawned','failed')),
@@ -632,11 +639,14 @@ Walk cycles can be reviewed without spending money: `scripts/vlm_accuracy.py --f
 | Dir | Event | Payload | Rate |
 |---|---|---|---|
 | c→s | `viewport:set` | `{canvasId, chunks:[[cx,cy]…]}` ≤ 12 | ≤ 4/s |
-| c→s | `stroke:add` | `{canvasId, clientId, color, width, points}` (ack `{ok, seq}`) | ≤ 30 / 10 s, editor |
+| c→s | `stroke:add` | `{canvasId, clientId, color, width, kind?, points}` (ack `{ok, seq}`) | ≤ 30 / 10 s, editor |
+| c→s | `stroke:edit` | `{canvasId, clientId, hidden, seqs?, strokeIds?}` ≤ 400 each (ack `{ok, changes}`) | shares `stroke:add`'s ≤ 30 / 10 s, editor with a session |
 | c→s | `entity:interact` | `{entityId, action:"pet"\|"push"\|"drag", to?}` | ≤ 5/s, role ≥ player, cursor ≤ 64 px from the entity |
 | c→s | `control:claim` / `control:release` | `{controllerId}` | click |
 | c→s | `control:input` | `{ax, ay}` ∈ [−1, 1] | 20/s while leased |
 | s→c | `stroke:new`, `stroke:fate` | stroke / `{seqs[], fate, entityId?}` | chunk room |
+| s→c | `stroke:visibility` | `{changes:[{seq, editId, hidden, cx, cy}]}` | chunk room |
+| s→c | `stroke:owned` | `{canvasId, seq, cx, cy}` | the author session's other sockets |
 | s→c | `alive:goo` / `alive:progress` / `alive:choose` / `alive:failed` | §4 | |
 | s→c | `alive:parts` | §4a, prepared image, parts and pivots | author session only |
 | s→c | `world:snapshot` / `world:delta` / `world:event` | §7 | |
@@ -834,11 +844,8 @@ forms in RU and one/other in EN; the table shows the RU one/few/many endings.
 
 ## 12. Acceptance scenarios (two browser clients; once in RU and once in EN)
 
-- An editor draws across a chunk border, undoes, redoes, erases, and restores their ink. A second browser sees each change, keeps its own ink and sees the saved visibility after reload.
-- An editor draws a line, a Shift-constrained square and a Shift-constrained circle. Both clients render the outlines, including the parts across a chunk border.
-
 `web/e2e/scenarios.spec.js`, `web/e2e/generated.spec.js` and `web/e2e/private.spec.js` (`npm run e2e`) automate
-parts of 1, 5, 6, 8, 9, 14 and 17 (with a lower quota for 9), and `web/e2e/private.spec.js` automates 18. The rest are walked by hand or covered by unit tests. What was last walked,
+parts of 1, 5, 6, 8, 9, 14 and 17 (with a lower quota for 9), `web/e2e/private.spec.js` automates 18, and `web/e2e/scenarios.spec.js` with `web/e2e/drawing-tools.spec.js` automate 19 and 20. The rest are walked by hand or covered by unit tests. What was last walked,
 and what wasn't: [`reports/scenario-run.md`](reports/scenario-run.md) and [`status.md`](status.md).
 
 1. An anonymous user opens `/w` and lands near activity. They pan and zoom across a big world, draw a cow, a pond and an apple tree, and press **ОЖИВИ** (or **ALIVE** in EN) on each. Both clients see the goo and then the objects, with name tags in each client's own language.
@@ -873,3 +880,11 @@ and what wasn't: [`reports/scenario-run.md`](reports/scenario-run.md) and [`stat
     sends their open page to `/w` at once. The host renames the world; the guest's leave and
     the host's delete each ask first, and cancel changes nothing. Deleting sends a viewer on
     the world's page to `/w`, and the world answers 404.
+19. Erase, undo and redo: an editor draws across a chunk border, undoes, redoes, erases, and
+    restores their ink. A second browser sees each change, keeps its own ink and sees the saved
+    visibility after reload. Undoing ink that has since come alive changes nothing, and the
+    player is told why (`tool.editSkipped`) in their own language.
+20. Shapes, patterns and fill: an editor draws a line, a Shift-constrained square and a
+    Shift-constrained circle; both clients render the outlines, including the parts across a
+    chunk border. The paint bucket stays inside a closed outline, and dashed and dotted lines
+    keep their gaps after reload.

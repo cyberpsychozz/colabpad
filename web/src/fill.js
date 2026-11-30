@@ -2,6 +2,7 @@ import { renderStroke } from './draw.js';
 
 // Flood from a seed in the static ink, joining equal runs on successive rows.
 // An open region reaches the sample edge. Return null before writing any ink.
+// fillAt returns 'loading' while a chunk under the sample has no tile yet.
 export function floodRectangles({ data, width, height }, x, y) {
   if (x < 0 || y < 0 || x >= width || y >= height) return null;
   const total = width * height, first = y * width + x;
@@ -53,6 +54,15 @@ export function fillAt({ camera, store, pending, point: [x, y], color }) {
   const y1 = Math.min(camera.bounds.h, Math.floor(bottom), Math.floor(y) + 512);
   if (x1 <= x0 || y1 <= y0) return null;
   const size = camera.chunkSize;
+  const tiles = [];
+  for (let cy = Math.floor(y0 / size); cy < Math.ceil(y1 / size); cy++) {
+    for (let cx = Math.floor(x0 / size); cx < Math.ceil(x1 / size); cx++) {
+      const tile = store.tile(cx, cy);
+      // Unloaded ink would let the paint leak: wait for it rather than guess.
+      if (!tile) return 'loading';
+      tiles.push([tile, cx, cy]);
+    }
+  }
   const sample = document.createElement('canvas');
   sample.width = x1 - x0;
   sample.height = y1 - y0;
@@ -60,13 +70,7 @@ export function fillAt({ camera, store, pending, point: [x, y], color }) {
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, sample.width, sample.height);
   ctx.translate(-x0, -y0);
-  for (let cy = Math.floor(y0 / size); cy < Math.ceil(y1 / size); cy++) {
-    for (let cx = Math.floor(x0 / size); cx < Math.ceil(x1 / size); cx++) {
-      const tile = store.tile(cx, cy);
-      if (!tile) return null;
-      ctx.drawImage(tile, cx * size, cy * size);
-    }
-  }
+  for (const [tile, cx, cy] of tiles) ctx.drawImage(tile, cx * size, cy * size);
   for (const stroke of pending) renderStroke(ctx, stroke);
   const seedX = Math.floor(x) - x0, seedY = Math.floor(y) - y0;
   if (seedX < 0 || seedY < 0 || seedX >= sample.width || seedY >= sample.height) return null;

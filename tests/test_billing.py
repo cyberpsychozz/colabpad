@@ -410,7 +410,7 @@ def test_a_version_2_database_moves_to_robokassa_keeping_everything(tmp_path: Pa
     # YooKassa's payments are kept (payment rows are never deleted), strokes untouched.
     assert dict(db.execute("SELECT yk_payment_id, status FROM payment_yookassa").fetchone()) == {
         "yk_payment_id": "2f00-yk", "status": "succeeded"}  # fmt: skip
-    assert db.execute("SELECT kind FROM stroke").fetchone()[0] == "ink"
+    assert [row[0] for row in db.execute("SELECT kind FROM stroke")] == ["ink"]
     # Plus stays active; a YooKassa card can't be charged by Robokassa, so no parent invoice.
     subscription = dict(db.execute("SELECT * FROM subscription").fetchone())
     assert (subscription["status"], subscription["current_period_end"], subscription["parent_inv_id"]) == ("active", 99, None)

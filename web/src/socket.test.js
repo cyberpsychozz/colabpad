@@ -172,3 +172,17 @@ test('clock synchronization uses a server timestamp and measured round trip', as
   assert.ok(samples[0][2] >= samples[0][1]);
   sync.stop();
 });
+
+test('an edit the server applies only in part tells the player, a complete one does not', async () => {
+  const skipped = [];
+  const { sync, transport } = setup({ onEditSkipped: () => skipped.push(true) });
+  transport.reply = data => ({ ok: true, changes: data.seqs.slice(0, 1).map(seq => ({ seq, editId: 1, hidden: data.hidden, cx: 0, cy: 0 })) });
+  sync.setViewport([[0, 0]]);
+  sync.start(); await tick();
+  sync.edit({ seqs: [1], hidden: true }); await tick();
+  assert.equal(skipped.length, 0);
+  sync.edit({ seqs: [1, 2], hidden: false }); await tick();
+  assert.equal(skipped.length, 1);
+  assert.equal(sync.outbox.length, 0);
+  sync.stop();
+});

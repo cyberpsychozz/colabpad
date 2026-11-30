@@ -132,6 +132,14 @@ CREATE TRIGGER IF NOT EXISTS stroke_fate_no_update BEFORE UPDATE ON stroke_fate
     BEGIN SELECT RAISE(ABORT, 'stroke fates are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS stroke_fate_no_delete BEFORE DELETE ON stroke_fate
     BEGIN SELECT RAISE(ABORT, 'stroke fates are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS stroke_edit_no_update BEFORE UPDATE ON stroke_edit
+    BEGIN SELECT RAISE(ABORT, 'stroke edits are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS stroke_edit_no_delete BEFORE DELETE ON stroke_edit
+    BEGIN SELECT RAISE(ABORT, 'stroke edits are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS stroke_visibility_no_update BEFORE UPDATE ON stroke_visibility
+    BEGIN SELECT RAISE(ABORT, 'stroke visibility is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS stroke_visibility_no_delete BEFORE DELETE ON stroke_visibility
+    BEGIN SELECT RAISE(ABORT, 'stroke visibility is immutable'); END;
 CREATE TRIGGER IF NOT EXISTS stroke_fate_forward_only BEFORE INSERT ON stroke_fate
     BEGIN
         SELECT RAISE(ABORT, 'invalid stroke fate transition')

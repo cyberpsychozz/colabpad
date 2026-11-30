@@ -9,8 +9,8 @@ const BACKOFF = [1000, 2000, 4000];
 
 export class WorldSync {
   constructor({ canvasId, store, onState, onError, onChange = () => {}, onEvent = () => {}, onChunk = () => {},
-    onClock = () => {}, transport, fetchChunk = getChunk, sleep = wait }) {
-    Object.assign(this, { canvasId, store, onState, onError, onChange, onEvent, onChunk, onClock, fetchChunk, sleep });
+    onClock = () => {}, onEditSkipped = () => {}, transport, fetchChunk = getChunk, sleep = wait }) {
+    Object.assign(this, { canvasId, store, onState, onError, onChange, onEvent, onChunk, onClock, onEditSkipped, fetchChunk, sleep });
     this.socket = transport || io({ autoConnect: false });
     this.outbox = [];
     this.wanted = [];
@@ -175,7 +175,11 @@ export class WorldSync {
             if (adding) {
               this.store.markOwn(reply);
               this.store.addStroke({ ...stroke, seq: reply.seq, cx: reply.cx, cy: reply.cy, createdAt: Date.now() });
-            } else this.applyVisibility(reply.changes);
+            } else {
+              this.applyVisibility(reply.changes);
+              // The server skips ink that ALIVE has locked or already used.
+              if (reply.changes.length < stroke.seqs.length + stroke.strokeIds.length) this.onEditSkipped();
+            }
             this.outbox.shift(); failures = 0; this.state(); this.onChange();
             continue;
           }

@@ -88,6 +88,16 @@ Test runs: [`reports/`](reports/).
   not by a lawyer. Worth a read before moderation, especially the refund terms (unused whole
   days, within 10 days) in `/offer` §4, which are a business decision.
 
+- Drawing tools, eraser, undo and redo (spec §2, §12 scenarios 19 and 20): covered by server,
+  unit and two-browser tests, and looked at by hand once in a single browser. Known gaps:
+  - The stroke eraser hides whole saved records. A line that crosses a chunk border is
+    saved as one record per chunk, so erasing it on one side leaves the part on the other
+    side (seen with a dashed line). Undo and redo do treat the whole gesture as one step.
+  - The paint bucket can leave a one-pixel light seam between an outline and the fill,
+    where the outline's anti-aliased edge falls outside the colour tolerance.
+  - Undo history lives in the tab: a reload or another tab starts with an empty history.
+    Ownership is the browser session, so ink can only be erased from the session that drew it.
+
 ## Open questions for the human
 
 - **Deleted private worlds can't be restored.** Deleting only sets `canvas.deleted_at` (strokes

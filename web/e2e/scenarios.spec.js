@@ -157,6 +157,25 @@ test('eraser and undo/redo update both clients and preserve the other author’s
   await a.context.close(); await b.context.close();
 });
 
+test('undoing ink that has come alive tells the player why nothing changed, in both languages', async ({ browser }) => {
+  const place = { x: 12288, y: 6656 };
+  const a = await client(browser, 'en-US', place), b = await client(browser, 'ru-RU', place);
+  for (const [c, x, undo, message] of [
+    [a, 12188, 'Undo', "Some lines didn't change: they are coming alive or already alive."],
+    [b, 12388, 'Отменить', 'Часть линий не изменилась: они оживают или уже ожили.'],
+  ]) {
+    await draw(c, [ring(x, 6656, 25, 25)]);
+    const { response } = await bringToLife(c, ring(x, 6656, 45, 45), /(Living scribble|Живая каракуля)/);
+    expect(response.status()).toBe(202);
+    await c.page.getByRole('button', { name: undo, exact: true }).click();
+    await expect(c.page.locator('.toast').filter({ hasText: message })).toBeVisible();
+    // The ink stays consumed: the drawing is alive, not hidden.
+    const chunk = await (await c.page.request.get(`/api/canvases/world/chunks/${Math.floor(x / 1024)}/6`)).json();
+    expect(chunk.visibility).toEqual([]);
+  }
+  await a.context.close(); await b.context.close();
+});
+
 test('the third ALIVE of the day says ✨ ran out, with the sign-in hint and a Russian plural', async ({ browser }) => {
   // The e2e config allows an anonymous visitor 2 a day (20 once signed in).
   const place = { x: 4608, y: 2560 };
