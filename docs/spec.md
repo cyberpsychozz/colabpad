@@ -271,7 +271,10 @@ still validated against the full `Motion` model and canonical compiler limits;
 other providers retain the full wire schema. Vision and ordinary classification
 schemas are unchanged. The output-token allowance still bounds response size.
 Generation failures use VLM_TIMEOUT / VLM_UNAVAILABLE; invalid plans or geometry
-use ANIMATION_INVALID. Structured unsupported results map to ANIMATION_OTHER_ACTORS,
+use ANIMATION_INVALID. A reply with `finish_reason:"length"` is a failed attempt
+logged as truncated at the output-token limit (with reasoning and completion token
+counts when reported), not parsed as JSON; it follows the same retry/fallback policy
+in every operation, classification included. Structured unsupported results map to ANIMATION_OTHER_ACTORS,
 ANIMATION_GAMEPLAY, ANIMATION_MISSING_PARTS or ANIMATION_UNSUPPORTED. Provider text
 is never shown as an error. Unsafe and multiple selection policies still apply.
 Successful drawings are stored as type `doodle` with mode `scripted_visual`.
