@@ -45,7 +45,7 @@ Use the existing OpenRouter-compatible HTTP adapter, environment key, VLM-specif
 proxy and daily budget. Extend the adapter with a separate typed generation operation
 and versioned prompts. Keep the existing classification operation intact. Use two
 sequential requests: identify whole movable parts from the image alone
-(`parts.md` v4, drawing-parts contract v2), prepare their actual stroke layers and pivots, then compose movement
+(`parts.md` v5, drawing-parts contract v2), prepare their actual stroke layers and pivots, then compose movement
 from the fixed geometry and action text only (`generate.md` v3). Geometry is absent
 from the motion response schema. Vision and motion can use different configured
 models. Both operations share budget, retries and a generated-job deadline of 90 s;

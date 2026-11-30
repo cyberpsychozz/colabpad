@@ -82,6 +82,10 @@ class VlmResult(_Model):
         return None if value in ("null", "none", "") else value
 
 
+class TruncatedReply(ValueError):
+    """The provider stopped at max_tokens; the partial JSON would only parse badly."""
+
+
 class VlmError(Exception):
     """Typed timeout, availability or animation-contract failure."""
 
@@ -313,7 +317,7 @@ class OpenRouterVlm:
 
     def failure_reason(self, exc: Exception) -> str:
         """Log actionable metadata without echoing drawings, requests or keys."""
-        if isinstance(exc, PartsError):
+        if isinstance(exc, PartsError | TruncatedReply):
             return str(exc)
         if isinstance(exc, ValidationError):
             errors = exc.errors(include_input=False, include_context=False, include_url=False)
@@ -409,7 +413,16 @@ class OpenRouterVlm:
         else:
             body = {}
         response.raise_for_status()
-        text = body["choices"][0]["message"]["content"].strip()
+        choice = body["choices"][0]
+        if choice.get("finish_reason") == "length":
+            usage = body.get("usage") or {}
+            details = usage.get("completion_tokens_details") or {}
+            raise TruncatedReply(
+                "reply truncated at the output-token limit "
+                f"(reasoning {details.get('reasoning_tokens', '?')} of "
+                f"{usage.get('completion_tokens', '?')} completion tokens)"
+            )
+        text = choice["message"]["content"].strip()
         if text.startswith("```"):
             text = text.strip("`").removeprefix("json").strip()
         return schema.model_validate(json.loads(text))
