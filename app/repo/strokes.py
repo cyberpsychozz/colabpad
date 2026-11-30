@@ -51,30 +51,42 @@ class StrokeRepo:
             (canvas_id, cx, cy),
         )]
 
-    def edit_strokes(self, edit: StrokeEditIn, session_id: str, is_locked: Callable[[int], bool]) -> list[dict[str, Any]]:
-        """Apply one idempotent editing gesture to the caller's static strokes."""
+    def edit_strokes(
+        self, edit: StrokeEditIn, session_id: str, is_locked: Callable[[int], bool]
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Apply one idempotent editing gesture to the caller's static strokes.
+
+        Every piece of a touched drawing gesture (gesture_id) is edited with it. Returns the
+        changes and whether any of the caller's pieces were left alone because ALIVE holds
+        them or they have a simulation fate."""
         self.db.execute("BEGIN IMMEDIATE")
         try:
             key = (edit.canvas_id, session_id, str(edit.client_id))
+            seq_marks = ",".join("?" for _ in edit.seqs)
+            id_marks = ",".join("?" for _ in edit.stroke_ids)
+            picked = (*edit.seqs, *(str(value) for value in edit.stroke_ids))
+            pieces = self.db.execute(
+                "SELECT s.seq,"
+                " EXISTS (SELECT 1 FROM stroke_fate f WHERE f.canvas_id=s.canvas_id AND f.seq=s.seq) AS fated,"
+                " COALESCE((SELECT e.hidden FROM stroke_edit e WHERE e.id = ("
+                " SELECT MAX(v.edit_id) FROM stroke_visibility v WHERE v.canvas_id=s.canvas_id AND v.seq=s.seq"
+                ")), 0) AS hidden"
+                " FROM stroke s WHERE s.canvas_id=? AND s.session_id=?"
+                f" AND (s.seq IN ({seq_marks}) OR s.client_id IN ({id_marks}) OR s.gesture_id IN ("
+                " SELECT g.gesture_id FROM stroke g WHERE g.canvas_id=s.canvas_id AND g.session_id=s.session_id"
+                f" AND g.gesture_id IS NOT NULL AND (g.seq IN ({seq_marks}) OR g.client_id IN ({id_marks}))))",
+                (*key[:2], *picked, *picked),
+            ).fetchall()
+            held = {row["seq"] for row in pieces if row["fated"] or is_locked(row["seq"])}
             receipt = self.db.execute(
                 "INSERT INTO stroke_edit(canvas_id,session_id,client_id,hidden) VALUES(?,?,?,?)"
                 " ON CONFLICT DO NOTHING RETURNING id,hidden", (*key, edit.hidden),
             ).fetchone()
             if receipt is not None:
-                seq_marks = ",".join("?" for _ in edit.seqs)
-                id_marks = ",".join("?" for _ in edit.stroke_ids)
-                targets = self.db.execute(
-                    "SELECT s.seq FROM stroke s WHERE s.canvas_id=? AND s.session_id=?"
-                    f" AND (s.seq IN ({seq_marks}) OR s.client_id IN ({id_marks}))"
-                    " AND NOT EXISTS (SELECT 1 FROM stroke_fate f WHERE f.canvas_id=s.canvas_id AND f.seq=s.seq)"
-                    " AND COALESCE((SELECT e.hidden FROM stroke_edit e WHERE e.id = ("
-                    " SELECT MAX(v.edit_id) FROM stroke_visibility v WHERE v.canvas_id=s.canvas_id AND v.seq=s.seq"
-                    ")), 0) != ?",
-                    (*key[:2], *edit.seqs, *(str(value) for value in edit.stroke_ids), edit.hidden),
-                ).fetchall()
                 self.db.executemany(
                     "INSERT INTO stroke_visibility(canvas_id,seq,edit_id) VALUES(?,?,?)",
-                    [(edit.canvas_id, seq, receipt["id"]) for (seq,) in targets if not is_locked(seq)],
+                    [(edit.canvas_id, row["seq"], receipt["id"]) for row in pieces
+                     if row["seq"] not in held and bool(row["hidden"]) != edit.hidden],
                 )
             else:
                 receipt = self.db.execute(
@@ -90,7 +102,7 @@ class StrokeRepo:
                 )
             ]
             self.db.execute("COMMIT")
-            return changes
+            return changes, bool(held)
         except BaseException:
             self.db.execute("ROLLBACK")
             raise
@@ -112,13 +124,14 @@ class StrokeRepo:
             seq = canvas["stroke_count"] + 1
             created_at = now_ms()
             self.db.execute(
-                "INSERT INTO stroke(canvas_id,seq,client_id,session_id,color,width,kind,points,"
-                "chunk_x,chunk_y,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO stroke(canvas_id,seq,client_id,session_id,gesture_id,color,width,kind,points,"
+                "chunk_x,chunk_y,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     stroke.canvas_id,
                     seq,
                     stroke.client_id,
                     session_id,
+                    stroke.gesture_id and str(stroke.gesture_id),
                     stroke.color,
                     stroke.width,
                     stroke.kind,

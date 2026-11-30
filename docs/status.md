@@ -90,9 +90,8 @@ Test runs: [`reports/`](reports/).
 
 - Drawing tools, eraser, undo and redo (spec §2, §12 scenarios 19 and 20): covered by server,
   unit and two-browser tests, and looked at by hand once in a single browser. Known gaps:
-  - The stroke eraser hides whole saved records. A line that crosses a chunk border is
-    saved as one record per chunk, so erasing it on one side leaves the part on the other
-    side (seen with a dashed line). Undo and redo do treat the whole gesture as one step.
+  - Strokes saved before schema 6 have no gesture: the eraser takes them one saved record
+    at a time, so the far side of an old line across a chunk border stays.
   - The paint bucket can leave a one-pixel light seam between an outline and the fill,
     where the outline's anti-aliased edge falls outside the colour tolerance.
   - Undo history lives in the tab: a reload or another tab starts with an empty history.

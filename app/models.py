@@ -77,6 +77,8 @@ class StrokeIn(WireModel):
     color: str = Field(pattern=r"^#[0-9A-Fa-f]{6}$")
     width: Number
     kind: StrokeKind = "ink"
+    # The drag this piece came from: erasing, undo and redo treat its pieces as one.
+    gesture_id: UUID | None = None
     points: list[Point] = Field(min_length=2)
 
     @field_validator("client_id")

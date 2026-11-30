@@ -157,6 +157,29 @@ test('eraser and undo/redo update both clients and preserve the other author’s
   await a.context.close(); await b.context.close();
 });
 
+test('erasing one side of a line across a chunk border erases the whole line, and undo brings it all back', async ({ browser }) => {
+  // x = 10240 is the border between chunks 9 and 10: the line is saved as two pieces.
+  const place = { x: 10240, y: 7680 };
+  const a = await client(browser, 'en-US', place), b = await client(browser, 'ru-RU', place);
+  await draw(a, [[[10150, 7680], [10330, 7680]]]);
+  const sides = async expected => {
+    for (const c of [a, b]) {
+      await expect.poll(async () => (await inkAt(c, 10190, 7680)) > 0).toBe(expected);
+      await expect.poll(async () => (await inkAt(c, 10290, 7680)) > 0).toBe(expected);
+    }
+  };
+  await sides(true);
+  await a.page.getByRole('button', { name: 'Stroke eraser' }).click();
+  await stroke(a, [[10290, 7660], [10290, 7700]]);  // only the right-hand piece
+  await sides(false);
+  await b.page.reload();
+  await expect(b.page.getByText('На связи')).toBeVisible();
+  await sides(false);
+  await a.page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await sides(true);
+  await a.context.close(); await b.context.close();
+});
+
 test('undoing ink that has come alive tells the player why nothing changed, in both languages', async ({ browser }) => {
   const place = { x: 12288, y: 6656 };
   const a = await client(browser, 'en-US', place), b = await client(browser, 'ru-RU', place);

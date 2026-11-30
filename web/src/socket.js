@@ -136,7 +136,15 @@ export class WorldSync {
     this.flush();
   }
 
+  // The unsent pieces of the drag a piece came from (the server does the same for sent ones).
+  gesturePieces(clientId) {
+    const gestureId = this.outbox.find(item => item.clientId === clientId)?.gestureId;
+    if (!gestureId) return [clientId];
+    return this.outbox.filter(item => item.points && item.gestureId === gestureId).map(item => item.clientId);
+  }
+
   edit({ seqs = [], strokeIds = [], hidden }) {
+    strokeIds = [...new Set(strokeIds.flatMap(id => this.gesturePieces(id)))];
     for (let i = 0; i < Math.max(seqs.length, strokeIds.length); i += 200) {
       this.enqueue({ clientId: crypto.randomUUID(), canvasId: this.canvasId,
         seqs: seqs.slice(i, i + 200), strokeIds: strokeIds.slice(i, i + 200), hidden });
@@ -178,7 +186,7 @@ export class WorldSync {
             } else {
               this.applyVisibility(reply.changes);
               // The server skips ink that ALIVE has locked or already used.
-              if (reply.changes.length < stroke.seqs.length + stroke.strokeIds.length) this.onEditSkipped();
+              if (reply.skipped) this.onEditSkipped();
             }
             this.outbox.shift(); failures = 0; this.state(); this.onChange();
             continue;

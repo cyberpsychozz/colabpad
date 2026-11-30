@@ -291,7 +291,8 @@ export async function openWorld(root, canvasId) {
   }
 
   function saveDrawing(strokes) {
-    const strokeIds = [];
+    // Every piece saved from one drag shares a gesture: erasing any piece erases them all.
+    const strokeIds = [], gestureId = crypto.randomUUID();
     for (const stroke of strokes) {
       const points = preparePoints(stroke.points, null, bounds.w, bounds.h);
       const pieces = isPaired(stroke)
@@ -302,7 +303,7 @@ export async function openWorld(root, canvasId) {
         for (const chunk of splitStroke(part, limits.maxPointsPerStroke, limits.maxPayloadBytes)) {
           const clientId = crypto.randomUUID();
           strokeIds.push(clientId);
-          sync.enqueue({ ...chunk, clientId });
+          sync.enqueue({ ...chunk, clientId, gestureId });
         }
       }
     }

@@ -69,3 +69,34 @@ def test_visibility_edits_are_append_only(client, application):
         with pytest.raises(sqlite3.IntegrityError, match="immutable"):
             repo.db.execute(statement)
     assert repo.static_seqs("world", [1]) == set()
+
+
+def test_an_edit_reaches_every_piece_of_the_same_gesture(client, application):
+    state = application.state
+    realtime, repo = state.realtime, state.repo
+    realtime.sio.emit = AsyncMock()
+    realtime.sessions["author"] = repo.create_session("en")["id"]
+    realtime.rooms.set_viewport("author", "world", frozenset({(0, 0), (1, 0)}))
+    gesture = str(uuid4())
+
+    async def scenario():
+        # One drag across the chunk border at x=1024 is saved as two pieces; a third
+        # stroke from another gesture and an old stroke without a gesture stay apart.
+        await realtime.add("author", payload(gestureId=gesture, points=[[1000, 20, 0.5], [1024, 20, 0.5]]))
+        await realtime.add("author", payload(gestureId=gesture, points=[[1024, 20, 0.5], [1050, 20, 0.5]]))
+        await realtime.add("author", payload(gestureId=str(uuid4())))
+        await realtime.add("author", payload())
+        erase = {"canvasId": "world", "clientId": str(uuid4()), "hidden": True, "seqs": [2]}
+        erased = await realtime.edit("author", erase)
+        assert sorted(change["seq"] for change in erased["changes"]) == [1, 2]
+        assert erased["skipped"] is False
+        assert repo.static_seqs("world", [1, 2, 3, 4]) == {3, 4}
+        restored = await realtime.edit("author", {**erase, "clientId": str(uuid4()), "hidden": False})
+        assert sorted(change["seq"] for change in restored["changes"]) == [1, 2]
+        # A piece that ALIVE holds is left alone and the player is told.
+        state.alive.locks.acquire("world", [1], "pending")
+        partly = await realtime.edit("author", {**erase, "clientId": str(uuid4())})
+        assert [change["seq"] for change in partly["changes"]] == [2]
+        assert partly["skipped"] is True
+
+    asyncio.run(scenario())

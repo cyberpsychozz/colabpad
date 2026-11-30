@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS stroke (
     color TEXT NOT NULL,
     width REAL NOT NULL,
     kind TEXT NOT NULL DEFAULT 'ink' CHECK (kind IN ('ink','fill','marks')),
+    gesture_id TEXT,
     points TEXT NOT NULL,
     chunk_x INTEGER NOT NULL,
     chunk_y INTEGER NOT NULL,
@@ -92,6 +93,7 @@ CREATE TABLE IF NOT EXISTS stroke (
     UNIQUE (canvas_id, client_id)
 );
 CREATE INDEX IF NOT EXISTS stroke_chunk ON stroke (canvas_id, chunk_x, chunk_y, seq);
+CREATE INDEX IF NOT EXISTS stroke_gesture ON stroke (canvas_id, gesture_id) WHERE gesture_id IS NOT NULL;
 
 -- Reversible edits keep the original ink and its simulation fates immutable.
 CREATE TABLE IF NOT EXISTS stroke_edit (

@@ -304,10 +304,12 @@ class Realtime:
         if not self.stroke_limit.consume(sid):
             raise AppError("RATE_LIMITED")
         async with self.write_lock:
-            changes = self.get_repo().edit_strokes(edit, session_id, lambda seq: self.stroke_locked(canvas_id, seq))
+            changes, skipped = self.get_repo().edit_strokes(
+                edit, session_id, lambda seq: self.stroke_locked(canvas_id, seq)
+            )
             rooms = sorted({room(canvas_id, (change["cx"], change["cy"])) for change in changes})
             await self.emit("stroke:visibility", {"changes": changes}, rooms)
-        return {"ok": True, "changes": changes}
+        return {"ok": True, "changes": changes, "skipped": skipped}
 
     CURSOR_COLORS = ("#e11d48", "#2563eb", "#059669", "#d97706", "#7c3aed", "#db2777", "#0891b2", "#65a30d")
     CURSOR_INTERVAL_S = 0.04  # the client sends at most every 50 ms

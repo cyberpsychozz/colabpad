@@ -176,7 +176,8 @@ test('clock synchronization uses a server timestamp and measured round trip', as
 test('an edit the server applies only in part tells the player, a complete one does not', async () => {
   const skipped = [];
   const { sync, transport } = setup({ onEditSkipped: () => skipped.push(true) });
-  transport.reply = data => ({ ok: true, changes: data.seqs.slice(0, 1).map(seq => ({ seq, editId: 1, hidden: data.hidden, cx: 0, cy: 0 })) });
+  transport.reply = data => ({ ok: true, skipped: data.seqs.length > 1,
+    changes: data.seqs.slice(0, 1).map(seq => ({ seq, editId: 1, hidden: data.hidden, cx: 0, cy: 0 })) });
   sync.setViewport([[0, 0]]);
   sync.start(); await tick();
   sync.edit({ seqs: [1], hidden: true }); await tick();
@@ -185,4 +186,16 @@ test('an edit the server applies only in part tells the player, a complete one d
   assert.equal(skipped.length, 1);
   assert.equal(sync.outbox.length, 0);
   sync.stop();
+});
+
+test('erasing one unsent piece of a drag takes every piece of that drag', () => {
+  const { sync } = setup();
+  sync.enqueue({ ...local('left'), gestureId: 'drag' });
+  sync.enqueue({ ...local('right'), gestureId: 'drag' });
+  sync.enqueue({ ...local('other'), gestureId: 'another' });
+  sync.enqueue(local('old'));
+  assert.deepEqual(sync.gesturePieces('right'), ['left', 'right']);
+  assert.deepEqual(sync.gesturePieces('old'), ['old']);
+  sync.edit({ strokeIds: ['right'], hidden: true });
+  assert.deepEqual(sync.pendingStrokes().map(s => s.clientId), ['other', 'old']);
 });
