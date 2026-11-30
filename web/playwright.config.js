@@ -36,7 +36,7 @@ if (!process.env.E2E_DIR) {
   edit('limits.yaml', /quota_per_day: \{anon: \d+/, 'quota_per_day: {anon: 2');
   edit('limits.yaml', /min_interval_s: \d+/, 'min_interval_s: 0');
   edit('balance.yaml', /fuse_s: \d+/, 'fuse_s: 4');
-  edit('billing.yaml', /result_ips:\n/, 'result_ips:\n  - 127.0.0.1\n');
+  edit('billing.yaml', /result_ips:\r?\n/, 'result_ips:\n  - 127.0.0.1\n');
   // Written fresh: config/legal.yaml is git-ignored, so a local one must not leak into the run.
   const { name, inn, email, phone } = SELLER;
   writeFileSync(join(dir, 'config', 'legal.yaml'), JSON.stringify({ seller: { name, inn }, email, phone }));
@@ -57,7 +57,9 @@ export default defineConfig({
     viewport: { width: 1100, height: 760 },
   },
   webServer: {
-    command: `env -u PYTHONPATH .venv/bin/python -m tests.browser_server 2>&1 | tee '${join(DIR, 'server.log')}' >&2`,
+    command: process.platform === 'win32'
+      ? `set "PYTHONPATH=" && .venv\\Scripts\\python.exe -m tests.browser_server > "${join(DIR, 'server.log')}" 2>&1`
+      : `env -u PYTHONPATH .venv/bin/python -m tests.browser_server 2>&1 | tee '${join(DIR, 'server.log')}' >&2`,
     cwd: ROOT,
     url: `http://127.0.0.1:${PORT}/api/health`,
     reuseExistingServer: false,

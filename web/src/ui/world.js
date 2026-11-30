@@ -3,7 +3,8 @@ import { getCanvas } from '../api.js';
 import { Camera, formatHash, parseHash, visibleChunks } from '../camera.js';
 import { ChunkStore } from '../chunks.js';
 import { EntityStore } from '../entities.js';
-import { pointerPoint, preparePoints, simplify, splitAtChunks, splitStroke } from '../draw.js';
+import { brushTouches, pointerPoint, preparePoints, simplify, splitAtChunks, splitStroke } from '../draw.js';
+import { createStrokeHistory } from '../history.js';
 import { has, onLocaleChange, t } from '../i18n/i18n.js';
 import { drawWorld } from '../render/strokes.js';
 import { Vfx } from '../render/vfx.js';
@@ -23,6 +24,7 @@ import { createTools } from './tools.js';
 const LASSO_MAX_POINTS = 500;
 const DRAG_SEND_MS = 220;      // under the server's 5 interactions a second
 const DOUBLE_CLICK_MS = 350;
+const ERASER_RADIUS = 9;
 
 export async function openWorld(root, canvasId) {
   let alive = true;
@@ -90,9 +92,11 @@ export async function openWorld(root, canvasId) {
     onChunk: (cx, cy, data) => entities.setChunk(cx, cy, data.entities),
     onError(code) { toast(t(has(`err.${code}`) ? `err.${code}` : 'canvas.unsaved')); schedule(); },
   });
+  const editHistory = createStrokeHistory(action => sync.edit(action));
 
   const tools = createTools({
     palette: config.palette, limits, canEdit,
+    history: editHistory, onHistory: changeHistory,
     onTool() { if (tools.state.tool !== 'alive') lasso = null; refreshText(); schedule(); },
     onZoom(factor) { camera.zoomAt(camera.viewW / 2, camera.viewH / 2, factor); cameraChanged(); },
   });
@@ -147,6 +151,7 @@ export async function openWorld(root, canvasId) {
     let text = '';
     if (config.frozen) text = t(config.owner ? 'canvas.frozenOwner' : 'canvas.frozen');
     else if (tools.state.tool === 'alive' && !lasso?.closed) text = t('alive.hint');
+    else if (tools.state.tool === 'erase') text = t('tool.eraseHint');
     else if (started && canEdit && !store.hasStrokes() && !sync.outbox.length && !active) text = t('canvas.empty');
     hint.textContent = text;
     hint.hidden = !text;
@@ -154,7 +159,8 @@ export async function openWorld(root, canvasId) {
 
   function render() {
     frame = 0;
-    const pending = active ? [...sync.outbox, active] : sync.outbox;
+    const pending = sync.pendingStrokes();
+    if (active) pending.push(active);
     const now = performance.now();
     const moving = entities.advance(Math.min(0.1, (now - lastFrame) / 1000), now);
     lastFrame = now;
@@ -239,7 +245,7 @@ export async function openWorld(root, canvasId) {
 
   // ---- pointer input: one pointer draws, lassoes or pans; two pointers pan and pinch.
   const pointers = new Map();
-  let mode = null, spaceDown = false, pinch = null, grab = null, lastClick = { id: null, at: 0 };
+  let mode = null, spaceDown = false, pinch = null, grab = null, erasing = null, lastClick = { id: null, at: 0 };
   const canPlay = config.role === 'editor' || config.role === 'player';
   if (config.kind === 'private') {
     showCursors = true;
@@ -275,13 +281,41 @@ export async function openWorld(root, canvasId) {
     active = null;
     const points = preparePoints(stroke.points, limits.simplifyEpsilon / camera.z, bounds.w, bounds.h);
     if (points.length < 2) return;
+    const strokeIds = [];
     for (const piece of splitAtChunks(points, limits.chunkSize)) {
       const part = { canvasId, color: stroke.color, width: stroke.width, points: piece };
       for (const chunk of splitStroke(part, limits.maxPointsPerStroke, limits.maxPayloadBytes)) {
-        sync.enqueue({ ...chunk, clientId: crypto.randomUUID() });
+        const clientId = crypto.randomUUID();
+        strokeIds.push(clientId);
+        sync.enqueue({ ...chunk, clientId });
       }
     }
+    editHistory.remember({ strokeIds, hidden: false });
+    tools.refresh();
     if (!drewHere) { drewHere = true; track('first-stroke'); }
+  }
+
+  function changeHistory(action) {
+    if (!canEdit || mode) return;
+    editHistory[action]();
+    tools.refresh();
+    schedule();
+  }
+
+  function eraseAt(now, previous = now) {
+    const a = camera.toWorld(...previous), b = camera.toWorld(...now);
+    const radius = ERASER_RADIUS / camera.z;
+    const distance = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const steps = Math.max(1, Math.ceil(distance / (radius / 2)));
+    const samples = Array.from({ length: steps }, (_, i) => {
+      const ratio = (i + 1) / steps;
+      return [a[0] + (b[0] - a[0]) * ratio, a[1] + (b[1] - a[1]) * ratio];
+    });
+    for (const stroke of [...store.staticStrokes(true), ...sync.pendingStrokes()]) {
+      const target = stroke.seq ? erasing.seqs : erasing.strokeIds;
+      const id = stroke.seq ?? stroke.clientId;
+      if (!target.has(id) && samples.some(point => brushTouches(stroke, point, radius))) target.add(id);
+    }
   }
 
   function finishLasso() {
@@ -296,6 +330,7 @@ export async function openWorld(root, canvasId) {
     if (pointers.size === 2) {
       // A second finger turns the gesture into pan + pinch; the unfinished line is dropped.
       active = null;
+      erasing = null;
       if (mode === 'lasso') lasso = null;
       mode = 'pinch'; pinch = measure();
       schedule();
@@ -314,6 +349,10 @@ export async function openWorld(root, canvasId) {
       mode = 'draw';
       active = { color: tools.state.color, width: tools.state.width, points: [] };
       capture(event, active.points);
+    } else if (tools.state.tool === 'erase') {
+      mode = 'erase';
+      erasing = { seqs: new Set(), strokeIds: new Set() };
+      eraseAt(local(event));
     } else {
       mode = 'lasso';
       lasso = { points: [], closed: false };
@@ -339,6 +378,7 @@ export async function openWorld(root, canvasId) {
     const now = local(event);
     pointers.set(event.pointerId, now);
     if (mode === 'draw' && active) capture(event, active.points);
+    else if (mode === 'erase' && erasing) eraseAt(now, previous);
     else if (mode === 'lasso' && lasso) capture(event, lasso.points);
     else if (mode === 'entity' && grab) {
       if (!grab.moved && Math.hypot(now[0] - grab.start[0], now[1] - grab.start[1]) > 6) {
@@ -358,10 +398,22 @@ export async function openWorld(root, canvasId) {
   }
 
   function onUp(event) {
+    const previous = pointers.get(event.pointerId);
     if (!pointers.delete(event.pointerId)) return;
     if (mode === 'draw' && active) {
       if (event.type === 'pointerup') capture(event, active.points);
       finishStroke();
+    } else if (mode === 'erase' && erasing) {
+      if (event.type === 'pointerup') {
+        eraseAt(local(event), previous);
+        const edit = { seqs: [...erasing.seqs], strokeIds: [...erasing.strokeIds], hidden: true };
+        if (edit.seqs.length || edit.strokeIds.length) {
+          editHistory.remember(edit);
+          sync.edit(edit);
+          tools.refresh();
+        }
+      }
+      erasing = null;
     } else if (mode === 'lasso' && lasso) finishLasso();
     else if (mode === 'entity' && grab) {
       const point = camera.toWorld(...local(event));
@@ -406,8 +458,16 @@ export async function openWorld(root, canvasId) {
     cameraChanged();
   }
 
-  const typing = event => /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName);
+  const typing = event => event.target instanceof Element && !!event.target.closest('input, textarea, select, [contenteditable], dialog');
   const onKeyDown = event => {
+    if (canEdit && !typing(event) && !event.altKey && (event.ctrlKey || event.metaKey)) {
+      const key = event.key.toLowerCase();
+      if (event.code === 'KeyZ' || event.code === 'KeyY' || key === 'z' || key === 'y') {
+        event.preventDefault();
+        changeHistory(event.code === 'KeyY' || key === 'y' || event.shiftKey ? 'redo' : 'undo');
+        return;
+      }
+    }
     if (event.code === 'Space' && !typing(event)) { event.preventDefault(); spaceDown = true; refreshText(); }
     if (event.key === 'Escape' && lasso) { lasso = null; schedule(); }
   };

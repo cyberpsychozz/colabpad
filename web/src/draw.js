@@ -14,6 +14,19 @@ function distanceToSegmentSquared(p, a, b) {
   return (p[0] - a[0] - t * dx) ** 2 + (p[1] - a[1] - t * dy) ** 2;
 }
 
+export function brushTouches(stroke, point, radius) {
+  const [x, y] = point;
+  const [x0, y0, x1, y1] = stroke.box ?? strokeBounds(stroke);
+  if (x < x0 - radius || x > x1 + radius || y < y0 - radius || y > y1 + radius) return false;
+  const { points, width } = stroke;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    const reach = radius + width * (0.5 + (a[2] + b[2]) / 2) / 2;
+    if (distanceToSegmentSquared(point, a, b) <= reach ** 2) return true;
+  }
+  return false;
+}
+
 export function simplify(points, epsilon) {
   if (points.length < 3) return points.map(p => [...p]);
   const keep = new Uint8Array(points.length);

@@ -9,6 +9,7 @@ import argparse
 import os
 import shutil
 import sqlite3
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 
@@ -20,8 +21,8 @@ def backup(source: Path, directory: Path, keep: int = 14) -> Path:
     destination = directory / f"collabpad-{date.today().isoformat()}.db"
     temporary = destination.with_suffix(".tmp")
     with (
-        sqlite3.connect(f"file:{source.resolve()}?mode=ro", uri=True) as incoming,
-        sqlite3.connect(temporary) as outgoing,
+        closing(sqlite3.connect(f"file:{source.resolve()}?mode=ro", uri=True)) as incoming,
+        closing(sqlite3.connect(temporary)) as outgoing,
     ):
         incoming.backup(outgoing)
         if outgoing.execute("PRAGMA integrity_check").fetchone()[0] != "ok":

@@ -26,7 +26,7 @@ def test_canvas_and_chunk_contract(
 
     empty = client.get("/api/canvases/world/chunks/0/0").json()
     assert empty == {
-        "strokes": [], "fates": [], "entities": [], "fossils": [], "lastSeq": 0, "tick": 0,
+        "strokes": [], "fates": [], "entities": [], "fossils": [], "ownSeqs": [], "visibility": [], "lastSeq": 0, "tick": 0,
     }  # fmt: skip
     for _ in range(3):
         add_stroke()

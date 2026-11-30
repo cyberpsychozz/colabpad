@@ -32,6 +32,12 @@ export class WorldSync {
     this.socket.on('stroke:new', stroke => {
       if (!this.stopped && this.store.addStroke(stroke)) this.onChange();
     });
+    this.socket.on('stroke:owned', stroke => {
+      if (!this.stopped && stroke.canvasId === this.canvasId) this.store.markOwn(stroke);
+    });
+    this.socket.on('stroke:visibility', ({ changes }) => {
+      if (!this.stopped) this.applyVisibility(changes);
+    });
     this.socket.on('stroke:fate', ({ seqs, fate, entityId }) => {
       if (!this.stopped && this.store.applyFate(seqs, fate, entityId)) this.onChange();
     });
@@ -130,6 +136,30 @@ export class WorldSync {
     this.flush();
   }
 
+  edit({ seqs = [], strokeIds = [], hidden }) {
+    for (let i = 0; i < Math.max(seqs.length, strokeIds.length); i += 200) {
+      this.enqueue({ clientId: crypto.randomUUID(), canvasId: this.canvasId,
+        seqs: seqs.slice(i, i + 200), strokeIds: strokeIds.slice(i, i + 200), hidden });
+    }
+  }
+
+  applyVisibility(changes) {
+    let changed = false;
+    for (const change of changes) changed = this.store.applyVisibility(change) || changed;
+    if (changed) this.onChange();
+  }
+
+  pendingStrokes() {
+    const hidden = new Set();
+    for (const edit of this.outbox) {
+      for (const id of edit.strokeIds ?? []) {
+        if (edit.hidden) hidden.add(id);
+        else hidden.delete(id);
+      }
+    }
+    return this.outbox.filter(item => item.points && !hidden.has(item.clientId));
+  }
+
   async flush() {
     if (this.busy || !this.ready || this.stopped) return;
     this.busy = true;
@@ -138,10 +168,14 @@ export class WorldSync {
       while (this.ready && this.socket.connected && this.outbox.length && !this.stopped) {
         const stroke = this.outbox[0];
         try {
-          const reply = await this.ack('stroke:add', stroke);
+          const adding = !!stroke.points;
+          const reply = await this.ack(adding ? 'stroke:add' : 'stroke:edit', stroke);
           if (this.stopped) return;
           if (reply.ok) {
-            this.store.addStroke({ ...stroke, seq: reply.seq, cx: reply.cx, cy: reply.cy, createdAt: Date.now() });
+            if (adding) {
+              this.store.markOwn(reply);
+              this.store.addStroke({ ...stroke, seq: reply.seq, cx: reply.cx, cy: reply.cy, createdAt: Date.now() });
+            } else this.applyVisibility(reply.changes);
             this.outbox.shift(); failures = 0; this.state(); this.onChange();
             continue;
           }

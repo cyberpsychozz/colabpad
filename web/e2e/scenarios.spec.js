@@ -124,6 +124,39 @@ test('two clients draw together; ALIVE shows goo to both and, with the VLM down,
   await a.context.close(); await b.context.close();
 });
 
+test('eraser and undo/redo update both clients and preserve the other author’s ink', async ({ browser }, info) => {
+  const place = { x: 10240, y: 5632 };
+  const a = await client(browser, 'en-US', place), b = await client(browser, 'ru-RU', place);
+  await stroke(b, [[10190, 5690], [10290, 5690]]);
+  await stroke(a, [[10150, 5660], [10330, 5660]]);
+  const bothParts = async expected => {
+    for (const c of [a, b]) {
+      await expect.poll(async () => (await inkAt(c, 10190, 5660)) > 0).toBe(expected);
+      await expect.poll(async () => (await inkAt(c, 10290, 5660)) > 0).toBe(expected);
+    }
+  };
+  await bothParts(true);
+  await a.page.keyboard.press('Control+z');
+  await bothParts(false);
+  await a.page.keyboard.press('Control+y');
+  await bothParts(true);
+  await a.page.getByRole('button', { name: 'Stroke eraser' }).click();
+  await stroke(a, [[10190, 5700], [10190, 5660], [10290, 5660], [10290, 5700]]);
+  await bothParts(false);
+  await expect.poll(() => inkAt(a, 10260, 5690)).toBeGreaterThan(0);
+  await a.page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await bothParts(true);
+  await a.page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await bothParts(false);
+  await b.page.reload();
+  await expect(b.page.getByText('На связи')).toBeVisible();
+  await expect.poll(() => inkAt(b, 10260, 5690)).toBeGreaterThan(0);
+  await expect.poll(() => inkAt(b, 10290, 5660)).toBe(0);
+  await info.attach('editor en', { body: await a.page.screenshot(), contentType: 'image/png' });
+  await info.attach('editor ru', { body: await b.page.screenshot(), contentType: 'image/png' });
+  await a.context.close(); await b.context.close();
+});
+
 test('the third ALIVE of the day says ✨ ran out, with the sign-in hint and a Russian plural', async ({ browser }) => {
   // The e2e config allows an anonymous visitor 2 a day (20 once signed in).
   const place = { x: 4608, y: 2560 };

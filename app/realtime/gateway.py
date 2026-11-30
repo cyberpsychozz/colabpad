@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from app.config import GameConfig, Settings
 from app.errors import AppError, validation_error
 from app.i18n import pick_locale
-from app.models import StrokeIn, ViewportIn, chunk_of
+from app.models import StrokeEditIn, StrokeIn, ViewportIn, chunk_of
 from app.auth.sessions import session_id_from_cookie_header
 from app.realtime.control import Control
 from app.realtime.ratelimit import SlidingWindow
@@ -56,10 +56,12 @@ class Realtime:
         self.cursors_meta: dict[str, tuple[int, str, bool]] = {}  # sid → (n, color, owner)
         self.cursor_sent: dict[str, float] = {}
         self.sim: Any = None  # the SimBridge, once started
+        self.stroke_locked: Callable[[str, int], bool] = lambda _canvas, _seq: False
         self.sio.on("connect", self.connect)
         self.sio.on("viewport:set", self.viewport)
         self.sio.on("world:clock", self.clock)
         self.sio.on("stroke:add", self.add)
+        self.sio.on("stroke:edit", self.acked("Stroke edit", self.edit))
         self.sio.on("disconnect", self.disconnect)
         self.sio.on("cursor:move", self.quiet(self.cursor))
         self.control = Control(self, config.limits)
@@ -268,8 +270,9 @@ class Realtime:
             chunk = chunk_of(stroke.points, self.chunk_size, bounds)
             assert chunk is not None  # checked by StrokeIn
             async with self.write_lock:
+                session_id = self.sessions.get(sid)
                 saved, inserted = self.get_repo().insert_stroke(
-                    stroke, chunk, self.sessions.get(sid)
+                    stroke, chunk, session_id
                 )
                 # The transaction has committed before any network await.
                 if inserted:
@@ -279,9 +282,32 @@ class Realtime:
                         room=room(canvas_id, (saved["cx"], saved["cy"])),
                         skip_sid=sid,
                     )
+                    if session_id:
+                        await self.sio.emit(
+                            "stroke:owned", {"canvasId": canvas_id, "seq": saved["seq"], "cx": saved["cx"], "cy": saved["cy"]},
+                            room=session_room(session_id), skip_sid=sid,
+                        )
             return {"ok": True, "seq": saved["seq"], "cx": saved["cx"], "cy": saved["cy"]}
 
         return await self.guarded(sid, "Stroke submission", handle)
+
+    async def edit(self, sid: str, data: Any) -> dict[str, Any]:
+        self.check_size(data)
+        edit = StrokeEditIn.model_validate(data)
+        canvas_id = self.rooms.canvas_of(sid)
+        if canvas_id != edit.canvas_id:
+            raise AppError("NOT_JOINED")
+        self.require_role(sid, canvas_id, "editor")
+        session_id = self.sessions.get(sid)
+        if not session_id:
+            raise AppError("FORBIDDEN_ROLE")
+        if not self.stroke_limit.consume(sid):
+            raise AppError("RATE_LIMITED")
+        async with self.write_lock:
+            changes = self.get_repo().edit_strokes(edit, session_id, lambda seq: self.stroke_locked(canvas_id, seq))
+            rooms = sorted({room(canvas_id, (change["cx"], change["cy"])) for change in changes})
+            await self.emit("stroke:visibility", {"changes": changes}, rooms)
+        return {"ok": True, "changes": changes}
 
     CURSOR_COLORS = ("#e11d48", "#2563eb", "#059669", "#d97706", "#7c3aed", "#db2777", "#0891b2", "#65a30d")
     CURSOR_INTERVAL_S = 0.04  # the client sends at most every 50 ms

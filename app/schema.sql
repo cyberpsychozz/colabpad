@@ -92,6 +92,24 @@ CREATE TABLE IF NOT EXISTS stroke (
 );
 CREATE INDEX IF NOT EXISTS stroke_chunk ON stroke (canvas_id, chunk_x, chunk_y, seq);
 
+-- Reversible edits keep the original ink and its simulation fates immutable.
+CREATE TABLE IF NOT EXISTS stroke_edit (
+    id INTEGER PRIMARY KEY,
+    canvas_id TEXT NOT NULL REFERENCES canvas(id),
+    session_id TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    hidden INTEGER NOT NULL CHECK (hidden IN (0, 1)),
+    UNIQUE (canvas_id, session_id, client_id)
+);
+CREATE TABLE IF NOT EXISTS stroke_visibility (
+    canvas_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    edit_id INTEGER NOT NULL REFERENCES stroke_edit(id),
+    PRIMARY KEY (canvas_id, seq, edit_id),
+    FOREIGN KEY (canvas_id, seq) REFERENCES stroke (canvas_id, seq)
+);
+CREATE INDEX IF NOT EXISTS stroke_visibility_edit ON stroke_visibility (edit_id);
+
 -- A stroke's fate: append-only and IMMUTABLE. Forward only:
 -- (none) -> consumed -> fossil, or (none) -> destroyed.
 -- Current state = latest fate for (canvas_id, seq); no row = static.

@@ -2,9 +2,9 @@
 import { t } from '../i18n/i18n.js';
 import { element } from './dom.js';
 
-const TOOLS = [['draw', '✎', 'tool.draw'], ['hand', '✋', 'tool.hand'], ['alive', '✨', 'tool.alive']];
+const TOOLS = [['draw', '✎', 'tool.draw'], ['erase', '▱', 'tool.erase'], ['hand', '✋', 'tool.hand'], ['alive', '✨', 'tool.alive']];
 
-export function createTools({ palette, limits, canEdit, onTool, onZoom }) {
+export function createTools({ palette, limits, canEdit, onTool, onZoom, history, onHistory }) {
   const state = {
     tool: canEdit ? 'draw' : 'hand',
     color: palette[0],
@@ -31,8 +31,13 @@ export function createTools({ palette, limits, canEdit, onTool, onZoom }) {
   });
   slider.value = state.width;
   const brush = canEdit ? [element('span', { class: 'tool-divider' }), colors, slider, element('div', { class: 'brush-preview' }, preview)] : [];
+  const undo = element('button', { class: 'tool-button', type: 'button', 'data-i18n-label': 'tool.undo', 'data-i18n-title': 'tool.undoHint',
+    'aria-keyshortcuts': 'Control+Z Meta+Z', onclick: () => onHistory('undo') }, '↶');
+  const redo = element('button', { class: 'tool-button', type: 'button', 'data-i18n-label': 'tool.redo', 'data-i18n-title': 'tool.redoHint',
+    'aria-keyshortcuts': 'Control+Y Control+Shift+Z Meta+Shift+Z', onclick: () => onHistory('redo') }, '↷');
   const el = element('aside', { class: 'tools', 'data-i18n-label': 'tool.group' },
-    ...toolButtons, ...brush, element('span', { class: 'tool-divider' }),
+    ...toolButtons, ...brush, ...(canEdit ? [element('div', { class: 'tool-history' }, undo, redo)] : []),
+    element('span', { class: 'tool-divider' }),
     element('button', { class: 'tool-button', type: 'button', 'data-i18n-label': 'tool.zoomIn', 'data-i18n-title': 'tool.zoomIn', onclick: () => onZoom(1.4) }, '+'),
     element('button', { class: 'tool-button', type: 'button', 'data-i18n-label': 'tool.zoomOut', 'data-i18n-title': 'tool.zoomOut', onclick: () => onZoom(1 / 1.4) }, '−'));
 
@@ -44,6 +49,8 @@ export function createTools({ palette, limits, canEdit, onTool, onZoom }) {
     }
     const dot = Math.max(3, Math.min(state.width, 28));
     preview.style.cssText = `width:${dot}px;height:${dot}px;background:${state.color}`;
+    undo.disabled = !history.canUndo;
+    redo.disabled = !history.canRedo;
   }
   refresh();
   return { el, state, refresh };

@@ -108,6 +108,14 @@ class StrokeIn(WireModel):
         return points
 
 
+class StrokeEditIn(WireModel):
+    canvas_id: str = Field(pattern=CANVAS_ID)
+    client_id: UUID
+    hidden: bool = Field(strict=True)
+    seqs: list[Annotated[int, Field(strict=True, gt=0, le=2**53 - 1)]] = Field(default_factory=list, max_length=400)
+    stroke_ids: list[UUID] = Field(default_factory=list, max_length=400)
+
+
 class AliveIn(WireModel):
     description: str = Field("", max_length=1000)
     lasso: list[tuple[Number, Number]] = Field(max_length=2000)
@@ -177,11 +185,19 @@ class FateOut(WireModel):
     entity_id: str | None
 
 
+class VisibilityOut(WireModel):
+    seq: int
+    edit_id: int
+    hidden: bool
+
+
 class ChunkOut(WireModel):
     strokes: list[StrokeOut]
     fates: list[FateOut]
     entities: list[dict[str, Any]]
     fossils: list[dict[str, Any]] = []
+    own_seqs: list[int] = []
+    visibility: list[VisibilityOut] = []
     last_seq: int
     tick: int
 
