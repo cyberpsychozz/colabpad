@@ -48,7 +48,7 @@ export function simplify(points, epsilon) {
 }
 
 export function preparePoints(points, epsilon, width, height) {
-  const prepared = simplify(points, epsilon).map(([x, y, p]) => [
+  const prepared = (epsilon === null ? points : simplify(points, epsilon)).map(([x, y, p]) => [
     Math.min(width, Math.max(0, Math.round(x * 10) / 10)),
     Math.min(height, Math.max(0, Math.round(y * 10) / 10)),
     Math.min(1, Math.max(0, Math.round(p * 1000) / 1000)),

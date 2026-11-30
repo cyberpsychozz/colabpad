@@ -98,6 +98,7 @@ on the server. The VLM has a
 - The VLM, storage, mail and payments each sit behind an interface with a **fake** implementation for tests.
 - The world is split into **1024×1024 px chunks**. The shared world is **19 456 × 11 264 px (19 × 11 chunks)**, set in `config/limits.yaml` and re-applied at each startup.
 - **Every stroke lies in one chunk.** The client cuts strokes at chunk borders; the server rejects a stroke that spans two.
+- Line, rectangle and ellipse tools preview an outline while dragging and save it as ink on release. Shift constrains lines to 45° increments, rectangles to squares and ellipses to circles. The outline uses the current brush colour and width.
 - The stroke eraser hides touched static ink from the current browser session. Undo and redo operate on whole drawing or erasing gestures from the current tab, including their chunk fragments. A new gesture clears redo. Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, ⌘Z, and ⌘⇧Z are supported.
 - Visibility changes are broadcast and persist across reloads. The original stroke and any simulation fate remain immutable. Hidden ink is skipped by ALIVE and explosions, and ink locked for ALIVE cannot be edited.
 - A client subscribes to **≤ 12 chunks** (the viewport plus a ring); zoom-out is limited so the viewport never needs more.
@@ -830,6 +831,7 @@ forms in RU and one/other in EN; the table shows the RU one/few/many endings.
 ## 12. Acceptance scenarios (two browser clients; once in RU and once in EN)
 
 - An editor draws across a chunk border, undoes, redoes, erases, and restores their ink. A second browser sees each change, keeps its own ink and sees the saved visibility after reload.
+- An editor draws a line, a Shift-constrained square and a Shift-constrained circle. Both clients render the outlines, including the parts across a chunk border.
 
 `web/e2e/scenarios.spec.js`, `web/e2e/generated.spec.js` and `web/e2e/private.spec.js` (`npm run e2e`) automate
 parts of 1, 5, 6, 8, 9, 14 and 17 (with a lower quota for 9), and `web/e2e/private.spec.js` automates 18. The rest are walked by hand or covered by unit tests. What was last walked,

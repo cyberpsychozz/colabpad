@@ -2,7 +2,10 @@
 import { t } from '../i18n/i18n.js';
 import { element } from './dom.js';
 
-const TOOLS = [['draw', '✎', 'tool.draw'], ['erase', '▱', 'tool.erase'], ['hand', '✋', 'tool.hand'], ['alive', '✨', 'tool.alive']];
+const TOOLS = [
+  ['draw', '✎', 'tool.draw'], ['line', '╱', 'tool.line'], ['rectangle', '□', 'tool.rectangle'], ['ellipse', '○', 'tool.ellipse'],
+  ['erase', '▱', 'tool.erase'], ['hand', '✋', 'tool.hand'], ['alive', '✨', 'tool.alive'],
+];
 
 export function createTools({ palette, limits, canEdit, onTool, onZoom, history, onHistory }) {
   const state = {

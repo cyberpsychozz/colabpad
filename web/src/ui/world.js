@@ -5,6 +5,7 @@ import { ChunkStore } from '../chunks.js';
 import { EntityStore } from '../entities.js';
 import { brushTouches, pointerPoint, preparePoints, simplify, splitAtChunks, splitStroke } from '../draw.js';
 import { createStrokeHistory } from '../history.js';
+import { isShape, shapePoints } from '../shapes.js';
 import { has, onLocaleChange, t } from '../i18n/i18n.js';
 import { drawWorld } from '../render/strokes.js';
 import { Vfx } from '../render/vfx.js';
@@ -152,6 +153,7 @@ export async function openWorld(root, canvasId) {
     if (config.frozen) text = t(config.owner ? 'canvas.frozenOwner' : 'canvas.frozen');
     else if (tools.state.tool === 'alive' && !lasso?.closed) text = t('alive.hint');
     else if (tools.state.tool === 'erase') text = t('tool.eraseHint');
+    else if (isShape(tools.state.tool)) text = t(`tool.${tools.state.tool}Hint`);
     else if (started && canEdit && !store.hasStrokes() && !sync.outbox.length && !active) text = t('canvas.empty');
     hint.textContent = text;
     hint.hidden = !text;
@@ -245,7 +247,7 @@ export async function openWorld(root, canvasId) {
 
   // ---- pointer input: one pointer draws, lassoes or pans; two pointers pan and pinch.
   const pointers = new Map();
-  let mode = null, spaceDown = false, pinch = null, grab = null, erasing = null, lastClick = { id: null, at: 0 };
+  let mode = null, spaceDown = false, pinch = null, grab = null, erasing = null, shape = null, lastClick = { id: null, at: 0 };
   const canPlay = config.role === 'editor' || config.role === 'player';
   if (config.kind === 'private') {
     showCursors = true;
@@ -276,23 +278,35 @@ export async function openWorld(root, canvasId) {
     schedule();
   }
 
-  function finishStroke() {
+  function finishStroke(exact = false) {
     const stroke = active;
     active = null;
-    const points = preparePoints(stroke.points, limits.simplifyEpsilon / camera.z, bounds.w, bounds.h);
-    if (points.length < 2) return;
+    const points = preparePoints(stroke.points, exact ? null : limits.simplifyEpsilon / camera.z, bounds.w, bounds.h);
+    saveDrawing([{ ...stroke, points }]);
+  }
+
+  function saveDrawing(strokes) {
     const strokeIds = [];
-    for (const piece of splitAtChunks(points, limits.chunkSize)) {
-      const part = { canvasId, color: stroke.color, width: stroke.width, points: piece };
-      for (const chunk of splitStroke(part, limits.maxPointsPerStroke, limits.maxPayloadBytes)) {
-        const clientId = crypto.randomUUID();
-        strokeIds.push(clientId);
-        sync.enqueue({ ...chunk, clientId });
+    for (const stroke of strokes) {
+      for (const piece of splitAtChunks(stroke.points, limits.chunkSize)) {
+        const part = { canvasId, color: stroke.color, width: stroke.width, points: piece };
+        for (const chunk of splitStroke(part, limits.maxPointsPerStroke, limits.maxPayloadBytes)) {
+          const clientId = crypto.randomUUID();
+          strokeIds.push(clientId);
+          sync.enqueue({ ...chunk, clientId });
+        }
       }
     }
+    if (!strokeIds.length) return;
     editHistory.remember({ strokeIds, hidden: false });
     tools.refresh();
     if (!drewHere) { drewHere = true; track('first-stroke'); }
+  }
+
+  function updateShape(constrain, event) {
+    if (event) shape.end = pointerPoint(event, canvas.getBoundingClientRect(), camera);
+    active.points = shapePoints(shape.tool, shape.start, shape.end, constrain);
+    schedule();
   }
 
   function changeHistory(action) {
@@ -331,6 +345,7 @@ export async function openWorld(root, canvasId) {
       // A second finger turns the gesture into pan + pinch; the unfinished line is dropped.
       active = null;
       erasing = null;
+      shape = null;
       if (mode === 'lasso') lasso = null;
       mode = 'pinch'; pinch = measure();
       schedule();
@@ -349,6 +364,12 @@ export async function openWorld(root, canvasId) {
       mode = 'draw';
       active = { color: tools.state.color, width: tools.state.width, points: [] };
       capture(event, active.points);
+    } else if (isShape(tools.state.tool)) {
+      mode = 'shape';
+      const start = pointerPoint(event, canvas.getBoundingClientRect(), camera);
+      shape = { tool: tools.state.tool, start, end: start };
+      active = { color: tools.state.color, width: tools.state.width, points: [] };
+      updateShape(event.shiftKey);
     } else if (tools.state.tool === 'erase') {
       mode = 'erase';
       erasing = { seqs: new Set(), strokeIds: new Set() };
@@ -378,6 +399,7 @@ export async function openWorld(root, canvasId) {
     const now = local(event);
     pointers.set(event.pointerId, now);
     if (mode === 'draw' && active) capture(event, active.points);
+    else if (mode === 'shape' && shape) updateShape(event.shiftKey, event);
     else if (mode === 'erase' && erasing) eraseAt(now, previous);
     else if (mode === 'lasso' && lasso) capture(event, lasso.points);
     else if (mode === 'entity' && grab) {
@@ -403,6 +425,14 @@ export async function openWorld(root, canvasId) {
     if (mode === 'draw' && active) {
       if (event.type === 'pointerup') capture(event, active.points);
       finishStroke();
+    } else if (mode === 'shape' && shape) {
+      if (event.type === 'pointerup') {
+        updateShape(event.shiftKey, event);
+        const [x, y] = shape.start, [endX, endY] = shape.end;
+        if (Math.hypot(endX - x, endY - y) * camera.z >= 2
+            && active.points.some(point => point[0] !== active.points[0][0] || point[1] !== active.points[0][1])) finishStroke(true);
+      }
+      active = shape = null;
     } else if (mode === 'erase' && erasing) {
       if (event.type === 'pointerup') {
         eraseAt(local(event), previous);
@@ -460,6 +490,7 @@ export async function openWorld(root, canvasId) {
 
   const typing = event => event.target instanceof Element && !!event.target.closest('input, textarea, select, [contenteditable], dialog');
   const onKeyDown = event => {
+    if (event.key === 'Shift' && shape) updateShape(true);
     if (canEdit && !typing(event) && !event.altKey && (event.ctrlKey || event.metaKey)) {
       const key = event.key.toLowerCase();
       if (event.code === 'KeyZ' || event.code === 'KeyY' || key === 'z' || key === 'y') {
@@ -471,7 +502,10 @@ export async function openWorld(root, canvasId) {
     if (event.code === 'Space' && !typing(event)) { event.preventDefault(); spaceDown = true; refreshText(); }
     if (event.key === 'Escape' && lasso) { lasso = null; schedule(); }
   };
-  const onKeyUp = event => { if (event.code === 'Space') { spaceDown = false; refreshText(); } };
+  const onKeyUp = event => {
+    if (event.key === 'Shift' && shape) updateShape(false);
+    if (event.code === 'Space') { spaceDown = false; refreshText(); }
+  };
   const beforeUnload = event => { if (sync.outbox.length) { event.preventDefault(); event.returnValue = ''; } };
 
   canvas.addEventListener('pointerdown', onDown);
