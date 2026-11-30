@@ -99,6 +99,7 @@ on the server. The VLM has a
 - The world is split into **1024×1024 px chunks**. The shared world is **19 456 × 11 264 px (19 × 11 chunks)**, set in `config/limits.yaml` and re-applied at each startup.
 - **Every stroke lies in one chunk.** The client cuts strokes at chunk borders; the server rejects a stroke that spans two.
 - Line, rectangle and ellipse tools preview an outline while dragging and save it as ink on release. Shift constrains lines to 45° increments, rectangles to squares and ellipses to circles. The outline uses the current brush colour and width.
+- The brush and shape tools support solid, dashed and dotted lines. The bucket uses the visible static ink to fill enclosed regions in the current colour. The area must fit in the visible sample, up to 1024×1024 world pixels around the seed. Open regions receive no paint.
 - The stroke eraser hides touched static ink from the current browser session. Undo and redo operate on whole drawing or erasing gestures from the current tab, including their chunk fragments. A new gesture clears redo. Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, ⌘Z, and ⌘⇧Z are supported.
 - Visibility changes are broadcast and persist across reloads. The original stroke and any simulation fate remain immutable. Hidden ink is skipped by ALIVE and explosions, and ink locked for ALIVE cannot be edited.
 - A client subscribes to **≤ 12 chunks** (the viewport plus a ring); zoom-out is limited so the viewport never needs more.
@@ -425,6 +426,7 @@ preserves the total clock and fixed origin, including a saved inter-cycle pause.
 - `PRAGMA foreign_keys=ON`
 - A database from another schema version (`PRAGMA user_version`) is refused at startup with a clear error. The migrations (`app/db.py`) run in order on the first start: 2 → 3 (YooKassa → Robokassa): `payment` is renamed `payment_yookassa` and kept, `subscription.yk_payment_method_id` becomes an empty `parent_inv_id`; 3 → 4 adds the empty `canvas.deleted_at` (soft delete of private worlds). Everything else is untouched.
 - The additive `stroke_edit` and `stroke_visibility` tables are created on startup. The first stores one append-only receipt per editor, canvas and operation UUID. The second links a receipt to each affected stroke. The highest edit ID determines visibility unless the stroke has a simulation fate.
+- Migration 4 → 5 adds `stroke.kind` and defaults existing strokes to `ink`. `marks` stores independent segments or dots as point pairs. `fill` stores filled rectangles as top-left and bottom-right point pairs. Each record stays in one chunk and uses the same append-only rules.
 
 ```sql
 CREATE TABLE app_user (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, display_name TEXT,
@@ -621,6 +623,8 @@ Walk cycles can be reviewed without spending money: `scripts/vlm_accuracy.py --f
 | GET `/ads.txt` | anyone | → `config/ads.txt` as `text/plain` (the IAB list of authorized ad sellers, §9b); 404 if the file is missing |
 
 ### Socket.io
+
+- `stroke:add`, `stroke:new` and chunk stroke records include a `kind` of `ink`, `marks` or `fill`. An omitted input kind defaults to `ink`.
 
 - `stroke:edit {canvasId, clientId, hidden, seqs?, strokeIds?}` applies a visibility change to the session's static ink and returns `{ok, changes}`. `stroke:visibility {changes}` delivers the same changes to affected chunks. Each change carries `seq, editId, hidden, cx, cy`.
 - Chunk reads contain session-specific `ownSeqs` for the returned strokes and the latest `visibility` of edited strokes regardless of `afterSeq`. The author's other sockets also receive `stroke:owned {canvasId, seq, cx, cy}`.

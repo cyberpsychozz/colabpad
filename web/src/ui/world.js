@@ -6,6 +6,8 @@ import { EntityStore } from '../entities.js';
 import { brushTouches, pointerPoint, preparePoints, simplify, splitAtChunks, splitStroke } from '../draw.js';
 import { createStrokeHistory } from '../history.js';
 import { isShape, shapePoints } from '../shapes.js';
+import { makePattern, isPaired, pairedChunks } from '../marks.js';
+import { fillAt } from '../fill.js';
 import { has, onLocaleChange, t } from '../i18n/i18n.js';
 import { drawWorld } from '../render/strokes.js';
 import { Vfx } from '../render/vfx.js';
@@ -153,6 +155,7 @@ export async function openWorld(root, canvasId) {
     if (config.frozen) text = t(config.owner ? 'canvas.frozenOwner' : 'canvas.frozen');
     else if (tools.state.tool === 'alive' && !lasso?.closed) text = t('alive.hint');
     else if (tools.state.tool === 'erase') text = t('tool.eraseHint');
+    else if (tools.state.tool === 'fill') text = t('tool.fillHint');
     else if (isShape(tools.state.tool)) text = t(`tool.${tools.state.tool}Hint`);
     else if (started && canEdit && !store.hasStrokes() && !sync.outbox.length && !active) text = t('canvas.empty');
     hint.textContent = text;
@@ -162,7 +165,7 @@ export async function openWorld(root, canvasId) {
   function render() {
     frame = 0;
     const pending = sync.pendingStrokes();
-    if (active) pending.push(active);
+    if (active) pending.push(makePattern(active, activePattern));
     const now = performance.now();
     const moving = entities.advance(Math.min(0.1, (now - lastFrame) / 1000), now);
     lastFrame = now;
@@ -247,7 +250,8 @@ export async function openWorld(root, canvasId) {
 
   // ---- pointer input: one pointer draws, lassoes or pans; two pointers pan and pinch.
   const pointers = new Map();
-  let mode = null, spaceDown = false, pinch = null, grab = null, erasing = null, shape = null, lastClick = { id: null, at: 0 };
+  let mode = null, spaceDown = false, pinch = null, grab = null, erasing = null, shape = null;
+  let activePattern = 'solid', fillStart = null, lastClick = { id: null, at: 0 };
   const canPlay = config.role === 'editor' || config.role === 'player';
   if (config.kind === 'private') {
     showCursors = true;
@@ -282,14 +286,18 @@ export async function openWorld(root, canvasId) {
     const stroke = active;
     active = null;
     const points = preparePoints(stroke.points, exact ? null : limits.simplifyEpsilon / camera.z, bounds.w, bounds.h);
-    saveDrawing([{ ...stroke, points }]);
+    saveDrawing([makePattern({ ...stroke, points }, activePattern)]);
   }
 
   function saveDrawing(strokes) {
     const strokeIds = [];
     for (const stroke of strokes) {
-      for (const piece of splitAtChunks(stroke.points, limits.chunkSize)) {
-        const part = { canvasId, color: stroke.color, width: stroke.width, points: piece };
+      const points = preparePoints(stroke.points, null, bounds.w, bounds.h);
+      const pieces = isPaired(stroke)
+        ? pairedChunks({ ...stroke, points }, limits.chunkSize, bounds)
+        : splitAtChunks(points, limits.chunkSize);
+      for (const piece of pieces) {
+        const part = { canvasId, color: stroke.color, width: stroke.width, kind: stroke.kind, points: piece };
         for (const chunk of splitStroke(part, limits.maxPointsPerStroke, limits.maxPayloadBytes)) {
           const clientId = crypto.randomUUID();
           strokeIds.push(clientId);
@@ -362,10 +370,12 @@ export async function openWorld(root, canvasId) {
     else if (event.button !== 0) mode = null;
     else if (tools.state.tool === 'draw') {
       mode = 'draw';
+      activePattern = tools.state.pattern;
       active = { color: tools.state.color, width: tools.state.width, points: [] };
       capture(event, active.points);
     } else if (isShape(tools.state.tool)) {
       mode = 'shape';
+      activePattern = tools.state.pattern;
       const start = pointerPoint(event, canvas.getBoundingClientRect(), camera);
       shape = { tool: tools.state.tool, start, end: start };
       active = { color: tools.state.color, width: tools.state.width, points: [] };
@@ -374,6 +384,9 @@ export async function openWorld(root, canvasId) {
       mode = 'erase';
       erasing = { seqs: new Set(), strokeIds: new Set() };
       eraseAt(local(event));
+    } else if (tools.state.tool === 'fill') {
+      mode = 'fill';
+      fillStart = local(event);
     } else {
       mode = 'lasso';
       lasso = { points: [], closed: false };
@@ -444,6 +457,14 @@ export async function openWorld(root, canvasId) {
         }
       }
       erasing = null;
+    } else if (mode === 'fill' && event.type === 'pointerup') {
+      const screen = local(event);
+      if (Math.hypot(screen[0] - fillStart[0], screen[1] - fillStart[1]) <= 6) {
+        const { color, width } = tools.state;
+        const points = fillAt({ camera, store, pending: sync.pendingStrokes(), point: camera.toWorld(...screen), color });
+        if (points?.length) saveDrawing([{ kind: 'fill', color, width, points }]);
+        else if (points === null) toast(t('tool.fillOpen'));
+      }
     } else if (mode === 'lasso' && lasso) finishLasso();
     else if (mode === 'entity' && grab) {
       const point = camera.toWorld(...local(event));

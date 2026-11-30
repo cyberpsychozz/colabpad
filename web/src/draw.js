@@ -19,8 +19,13 @@ export function brushTouches(stroke, point, radius) {
   const [x0, y0, x1, y1] = stroke.box ?? strokeBounds(stroke);
   if (x < x0 - radius || x > x1 + radius || y < y0 - radius || y > y1 + radius) return false;
   const { points, width } = stroke;
-  for (let i = 1; i < points.length; i++) {
+  const stride = stroke.kind === 'fill' || stroke.kind === 'marks' ? 2 : 1;
+  for (let i = 1; i < points.length; i += stride) {
     const a = points[i - 1], b = points[i];
+    if (stroke.kind === 'fill') {
+      if ((Math.min(b[0], Math.max(a[0], x)) - x) ** 2 + (Math.min(b[1], Math.max(a[1], y)) - y) ** 2 <= radius ** 2) return true;
+      continue;
+    }
     const reach = radius + width * (0.5 + (a[2] + b[2]) / 2) / 2;
     if (distanceToSegmentSquared(point, a, b) <= reach ** 2) return true;
   }
@@ -118,18 +123,20 @@ export function strokeBounds(stroke) {
 
 export function splitStroke(stroke, maxPoints, maxBytes) {
   const result = [];
+  const paired = stroke.kind === 'fill' || stroke.kind === 'marks';
+  const align = count => paired ? count - count % 2 : count;
   let start = 0;
   while (start < stroke.points.length - 1) {
-    let end = Math.min(stroke.points.length, start + maxPoints);
+    let end = start + align(Math.min(stroke.points.length - start, maxPoints));
     let chunk = { ...stroke, points: stroke.points.slice(start, end) };
     // Leave space for the Socket.IO packet, UUID and future framing overhead.
     while (new TextEncoder().encode(JSON.stringify(chunk)).length + 256 > maxBytes) {
-      end = start + Math.floor((end - start) / 2);
+      end = start + align(Math.floor((end - start) / 2));
       if (end - start < 2) throw new Error('Payload limit is too small for a stroke');
       chunk = { ...stroke, points: stroke.points.slice(start, end) };
     }
     result.push(chunk);
-    start = end - 1;
+    start = end - (paired ? 0 : 1);
   }
   return result;
 }
@@ -139,6 +146,21 @@ export function renderStroke(ctx, stroke) {
   if (!points.length) return;
   ctx.strokeStyle = ctx.fillStyle = stroke.color;
   ctx.lineCap = ctx.lineJoin = 'round';
+  if (stroke.kind === 'fill') {
+    ctx.beginPath();
+    for (let i = 0; i < points.length; i += 2) {
+      const [x, y] = points[i], [right, bottom] = points[i + 1];
+      ctx.rect(x, y, right - x, bottom - y);
+    }
+    ctx.fill();
+    return;
+  }
+  if (stroke.kind === 'marks') {
+    for (let i = 0; i < points.length; i += 2) {
+      renderStroke(ctx, { ...stroke, kind: 'ink', points: [points[i], points[i + 1]] });
+    }
+    return;
+  }
   const [firstX, firstY, firstPressure] = points[0];
   if (points.every(p => p[0] === firstX && p[1] === firstY)) {
     ctx.beginPath();

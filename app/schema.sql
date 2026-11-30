@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS stroke (
     session_id TEXT,
     color TEXT NOT NULL,
     width REAL NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'ink' CHECK (kind IN ('ink','fill','marks')),
     points TEXT NOT NULL,
     chunk_x INTEGER NOT NULL,
     chunk_y INTEGER NOT NULL,

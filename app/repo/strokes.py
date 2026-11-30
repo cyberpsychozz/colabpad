@@ -18,6 +18,7 @@ class StrokeRepo:
             "seq": row["seq"],
             "color": row["color"],
             "width": row["width"],
+            "kind": row["kind"],
             "points": json.loads(row["points"]),
             "cx": row["chunk_x"],
             "cy": row["chunk_y"],
@@ -111,8 +112,8 @@ class StrokeRepo:
             seq = canvas["stroke_count"] + 1
             created_at = now_ms()
             self.db.execute(
-                "INSERT INTO stroke(canvas_id,seq,client_id,session_id,color,width,points,"
-                "chunk_x,chunk_y,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO stroke(canvas_id,seq,client_id,session_id,color,width,kind,points,"
+                "chunk_x,chunk_y,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     stroke.canvas_id,
                     seq,
@@ -120,6 +121,7 @@ class StrokeRepo:
                     session_id,
                     stroke.color,
                     stroke.width,
+                    stroke.kind,
                     json.dumps(stroke.points, separators=(",", ":")),
                     chunk[0],
                     chunk[1],
@@ -139,6 +141,7 @@ class StrokeRepo:
             "seq": seq,
             "color": stroke.color,
             "width": stroke.width,
+            "kind": stroke.kind,
             "points": stroke.points,
             "cx": chunk[0],
             "cy": chunk[1],

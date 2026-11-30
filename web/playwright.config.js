@@ -13,7 +13,7 @@ import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync }
 import { join, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '..');
-export const PORT = 8030;
+export const PORT = Number(process.env.E2E_PORT || 8030);
 // The seller's details shown in the footer and on /about, /offer, /privacy (config/legal.yaml, written into the e2e copy of config/).
 export const SELLER = { name: 'Тестов Тест Тестович', inn: '123456789012', email: 'help@example.org', phone: '+7 900 123-45-67' };
 export const ROBOKASSA = { login: 'collabpad-e2e', password1: 'e2e-test-one', password2: 'e2e-test-two' };

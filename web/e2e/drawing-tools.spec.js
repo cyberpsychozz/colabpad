@@ -51,3 +51,37 @@ test('line, square and circle outlines are visible in two languages across a chu
   await a.context.close();
   await b.context.close();
 });
+
+test('the paint bucket stays inside the outline and line patterns retain their gaps after reload', async ({ browser }, info) => {
+  const place = [11264, 8192];
+  const a = await open(browser, 'en-US', place), b = await open(browser, 'ru-RU', place);
+  await expect(b.button('Заливка')).toBeVisible();
+  await a.button('Rectangle').click();
+  await a.drag([-100, -100], [100, 65]);
+  await a.button('Colour #E53935').click();
+  await a.button('Paint bucket').click();
+  await a.page.mouse.click(...a.screen(10, 0));
+  await expect.poll(() => b.pixel(-80, 40)).toEqual([229, 57, 53]);
+  await expect.poll(() => b.pixel(80, -40)).toEqual([229, 57, 53]);
+  await expect.poll(() => b.pixel(0, 65)).toEqual([0, 0, 0]);
+  await a.page.mouse.click(...a.screen(140, 90));
+  await expect(a.page.getByText('Close the outline and make sure the whole area is visible.')).toBeVisible();
+  await expect.poll(() => b.pixel(140, 90)).toEqual([255, 255, 255]);
+
+  await a.button('Colour #000000').click();
+  await a.page.getByLabel('Line pattern').selectOption('dot');
+  await a.button('Line').click();
+  await a.drag([-100, 135], [100, 135]);
+  await expect.poll(() => b.pixel(-100, 135)).toEqual([0, 0, 0]);
+  await expect.poll(() => b.pixel(-92, 135)).toEqual([255, 255, 255]);
+  await expect.poll(() => b.pixel(-84, 135)).toEqual([0, 0, 0]);
+  await b.page.reload();
+  await expect(b.page.getByText('На связи')).toBeVisible();
+  await expect.poll(() => b.pixel(80, -40)).toEqual([229, 57, 53]);
+  await expect.poll(() => b.pixel(-84, 135)).toEqual([0, 0, 0]);
+  await expect.poll(() => b.pixel(-92, 135)).toEqual([255, 255, 255]);
+  await a.page.screenshot({ path: info.outputPath('fill-en.png') });
+  await b.page.screenshot({ path: info.outputPath('fill-ru.png') });
+  await a.context.close();
+  await b.context.close();
+});

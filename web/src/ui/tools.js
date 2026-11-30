@@ -4,13 +4,14 @@ import { element } from './dom.js';
 
 const TOOLS = [
   ['draw', '✎', 'tool.draw'], ['line', '╱', 'tool.line'], ['rectangle', '□', 'tool.rectangle'], ['ellipse', '○', 'tool.ellipse'],
-  ['erase', '▱', 'tool.erase'], ['hand', '✋', 'tool.hand'], ['alive', '✨', 'tool.alive'],
+  ['fill', '◩', 'tool.fill'], ['erase', '▱', 'tool.erase'], ['hand', '✋', 'tool.hand'], ['alive', '✨', 'tool.alive'],
 ];
 
 export function createTools({ palette, limits, canEdit, onTool, onZoom, history, onHistory }) {
   const state = {
     tool: canEdit ? 'draw' : 'hand',
     color: palette[0],
+    pattern: 'solid',
     width: Math.max(limits.brushWidthMin, Math.min(6, limits.brushWidthMax)),
   };
   const toolButtons = TOOLS.filter(([name]) => canEdit || name === 'hand').map(([name, icon, key]) => element('button', {
@@ -26,14 +27,21 @@ export function createTools({ palette, limits, canEdit, onTool, onZoom, history,
     button.style.setProperty('--color', value);
     colors.append(button);
   }
-  const preview = element('span', {});
   const slider = element('input', {
     type: 'range', class: 'width-slider', step: '1', min: limits.brushWidthMin, max: limits.brushWidthMax,
     'data-i18n-label': 'tool.width',
     oninput: () => { state.width = Number(slider.value); refresh(); },
   });
   slider.value = state.width;
-  const brush = canEdit ? [element('span', { class: 'tool-divider' }), colors, slider, element('div', { class: 'brush-preview' }, preview)] : [];
+  const patternIcon = element('span', { 'aria-hidden': 'true' }, '━');
+  const pattern = element('select', { 'data-i18n-label': 'tool.pattern',
+    'data-i18n-title': 'tool.pattern', onchange: () => {
+      state.pattern = pattern.value;
+      patternIcon.textContent = { solid: '━', dash: '╍', dot: '┈' }[state.pattern];
+    } },
+  ...['solid', 'dash', 'dot'].map(value => element('option', { value, 'data-i18n': `tool.pattern.${value}` })));
+  const brush = canEdit ? [element('span', { class: 'tool-divider' }), colors, slider,
+    element('label', { class: 'tool-pattern' }, patternIcon, pattern)] : [];
   const undo = element('button', { class: 'tool-button', type: 'button', 'data-i18n-label': 'tool.undo', 'data-i18n-title': 'tool.undoHint',
     'aria-keyshortcuts': 'Control+Z Meta+Z', onclick: () => onHistory('undo') }, '↶');
   const redo = element('button', { class: 'tool-button', type: 'button', 'data-i18n-label': 'tool.redo', 'data-i18n-title': 'tool.redoHint',
@@ -50,8 +58,6 @@ export function createTools({ palette, limits, canEdit, onTool, onZoom, history,
       button.setAttribute('aria-pressed', String(button.dataset.color === state.color));
       button.setAttribute('aria-label', t('tool.color', { color: button.dataset.color }));
     }
-    const dot = Math.max(3, Math.min(state.width, 28));
-    preview.style.cssText = `width:${dot}px;height:${dot}px;background:${state.color}`;
     undo.disabled = !history.canUndo;
     redo.disabled = !history.canRedo;
   }
