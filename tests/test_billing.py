@@ -386,6 +386,9 @@ CREATE TABLE payment (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES app_
 ALTER TABLE subscription DROP COLUMN parent_inv_id;
 ALTER TABLE subscription ADD COLUMN yk_payment_method_id TEXT;
 ALTER TABLE canvas DROP COLUMN deleted_at;
+DROP INDEX stroke_gesture;
+ALTER TABLE stroke DROP COLUMN gesture_id;
+ALTER TABLE stroke DROP COLUMN kind;
 INSERT INTO app_user(id,email,locale,created_at) VALUES('u','a@b.c','ru',0);
 INSERT INTO payment VALUES('p','u','2f00-yk','29900','RUB','succeeded',1);
 INSERT INTO subscription(id,user_id,plan,status,current_period_end,yk_payment_method_id)
@@ -403,13 +406,13 @@ def test_a_version_2_database_moves_to_robokassa_keeping_everything(tmp_path: Pa
     with sqlite3.connect(path) as old:
         old.executescript(V2_BILLING)
     db = connect(path)
-    # 2 → 3 → 4 in one go: the canvas also gains deleted_at (soft delete of private worlds).
-    assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+    # Old databases gain soft-delete and geometry without rewriting their ink.
+    assert db.execute("PRAGMA user_version").fetchone()[0] == 6
     assert db.execute("SELECT deleted_at FROM canvas WHERE id='c'").fetchone()[0] is None
     # YooKassa's payments are kept (payment rows are never deleted), strokes untouched.
     assert dict(db.execute("SELECT yk_payment_id, status FROM payment_yookassa").fetchone()) == {
         "yk_payment_id": "2f00-yk", "status": "succeeded"}  # fmt: skip
-    assert db.execute("SELECT count(*) FROM stroke").fetchone()[0] == 1
+    assert [tuple(row) for row in db.execute("SELECT kind, gesture_id FROM stroke")] == [("ink", None)]
     # Plus stays active; a YooKassa card can't be charged by Robokassa, so no parent invoice.
     subscription = dict(db.execute("SELECT * FROM subscription").fetchone())
     assert (subscription["status"], subscription["current_period_end"], subscription["parent_inv_id"]) == ("active", 99, None)
@@ -417,7 +420,7 @@ def test_a_version_2_database_moves_to_robokassa_keeping_everything(tmp_path: Pa
     db.execute("INSERT INTO payment(id,user_id,inv_id,plan,amount_kop,currency,status,created_at)"
                " VALUES('n','u',1,'plus_month',29900,'RUB','pending',0)")  # fmt: skip
     db.close()
-    connect(path).close()  # opening a version 4 database again changes nothing
+    connect(path).close()  # opening a current database again changes nothing
 
 
 def test_a_version_3_database_gains_soft_delete_and_keeps_everything(tmp_path: Path) -> None:
@@ -426,6 +429,9 @@ def test_a_version_3_database_gains_soft_delete_and_keeps_everything(tmp_path: P
     with sqlite3.connect(path) as old:
         old.executescript("""
             ALTER TABLE canvas DROP COLUMN deleted_at;
+            DROP INDEX stroke_gesture;
+            ALTER TABLE stroke DROP COLUMN gesture_id;
+            ALTER TABLE stroke DROP COLUMN kind;
             INSERT INTO app_user(id,email,locale,created_at) VALUES('u','a@b.c','ru',0);
             INSERT INTO canvas(id,kind,owner_user_id,title,link_role,bounds_w,bounds_h,created_at)
               VALUES('p','private','u','Farm','player',1,1,0);
@@ -434,7 +440,7 @@ def test_a_version_3_database_gains_soft_delete_and_keeps_everything(tmp_path: P
             PRAGMA user_version=3;
         """)
     db = connect(path)
-    assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert db.execute("PRAGMA user_version").fetchone()[0] == 6
     assert dict(db.execute("SELECT title, link_role, deleted_at FROM canvas WHERE id='p'").fetchone()) == {
         "title": "Farm", "link_role": "player", "deleted_at": None}  # fmt: skip
     assert db.execute("SELECT count(*) FROM stroke").fetchone()[0] == 1

@@ -31,11 +31,22 @@ def prepare_atlas(cutout, drawing: DrawingParts, maximum: int = 16):
     groups = split_named(cutout, drawing.parts)
     width, height = cutout.image.size
 
+    def samples(stroke):
+        points = stroke["points"]
+        if stroke.get("kind") != "fill":
+            yield from curve(points, STEP_PX / cutout.scale)
+            return
+        for (x0, y0, p), (x1, y1, _) in zip(points[::2], points[1::2]):
+            mid_x, mid_y = (x0 + x1) / 2, (y0 + y1) / 2
+            for x, y in ((x0, y0), (x0, y1), (x1, y0), (x1, y1),
+                         (mid_x, y0), (mid_x, y1), (x0, mid_y), (x1, mid_y)):
+                yield x, y, p
+
     def pixels(strokes):
         return np.array([
             [(x - cutout.x) * cutout.scale, (y - cutout.y) * cutout.scale]
             for stroke in strokes
-            for x, y, _ in curve(stroke['points'], STEP_PX / cutout.scale)
+            for x, y, _ in samples(stroke)
         ]).reshape(-1, 2)
 
     body = pixels(groups['body'])
@@ -54,7 +65,7 @@ def prepare_atlas(cutout, drawing: DrawingParts, maximum: int = 16):
             candidates = []
             for stroke in strokes:
                 ends = stroke['points'][0], stroke['points'][-1]
-                if math.dist(ends[0][:2], ends[1][:2]) <= 3 * stroke['width']:
+                if stroke.get("kind") == "fill" or math.dist(ends[0][:2], ends[1][:2]) <= 3 * stroke['width']:
                     # A closed head/limb outline can meet the body anywhere on
                     # its contour, independently of where the player began it.
                     outline = pixels([stroke])

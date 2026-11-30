@@ -158,6 +158,9 @@ def create_app(
             on_spawn=lambda entity: sim.spawn(entity["id"]),
         )
         application.state.alive.start()
+        application.state.realtime.stroke_locked = (
+            lambda canvas_id, seq: (canvas_id, seq) in application.state.alive.locks.owner
+        )
         billing = application.state.billing = Billing(
             settings, config, lambda: application.state.repo,
             payments or build_payments(
@@ -301,6 +304,8 @@ def create_app(
         return {
             "strokes": repo.chunk_strokes(canvas_id, cx, cy, after_seq),
             "fates": repo.chunk_fates(canvas_id, cx, cy),
+            "own_seqs": repo.chunk_own_strokes(canvas_id, cx, cy, session["id"], after_seq),
+            "visibility": repo.chunk_visibility(canvas_id, cx, cy),
             "entities": (
                 repo.living_in_rect if settings.sim_mode == "off" else application.state.sim.entities_in
             )(canvas_id, cx * size, cy * size, (cx + 1) * size, (cy + 1) * size),
