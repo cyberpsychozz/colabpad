@@ -18,7 +18,7 @@ export class ChunkStore {
   ensure(cx, cy) {
     let chunk = this.get(cx, cy);
     if (!chunk) {
-      chunk = { cx, cy, strokes: new Map(), fates: new Map(), fossils: new Map(), watermark: 0, loaded: false, tile: null, scale: 0, dirty: true, drawnSeq: 0 };
+      chunk = { cx, cy, strokes: new Map(), fates: new Map(), visibility: new Map(), own: new Set(), fossils: new Map(), watermark: 0, loaded: false, tile: null, scale: 0, dirty: true, drawnSeq: 0 };
       this.chunks.set(chunkKey(cx, cy), chunk);
     }
     return chunk;
@@ -32,11 +32,13 @@ export class ChunkStore {
   }
 
   // A chunk fetch: strokes after the previous watermark, current fates, new watermark.
-  merge(cx, cy, { strokes, fates, lastSeq, fossils = [] }) {
+  merge(cx, cy, { strokes, fates, lastSeq, fossils = [], ownSeqs = [], visibility = [] }) {
     const chunk = this.get(cx, cy);
     if (!chunk) return;
     for (const fossil of fossils) this.#fossil(chunk, fossil);
     for (const stroke of strokes) this.#put(chunk, stroke);
+    for (const seq of ownSeqs) chunk.own.add(seq);
+    for (const change of visibility) this.applyVisibility({ ...change, cx, cy });
     chunk.fates = new Map(fates.map(fate => [fate.seq, fate]));
     chunk.watermark = Math.max(chunk.watermark, lastSeq);
     chunk.loaded = true;
@@ -52,9 +54,29 @@ export class ChunkStore {
     for (const tile of this.#touched(saved)) {
       // New strokes are drawn on top of a clean tile; anything out of order repaints.
       if (tile.dirty || !tile.tile || saved.seq < tile.drawnSeq) tile.dirty = true;
-      else this.#paint(tile, [saved]);
+      else if (!this.#hidden(chunk, saved.seq)) this.#paint(tile, [saved]);
     }
     return true;
+  }
+
+  markOwn({ seq, cx, cy }) { this.get(cx, cy)?.own.add(seq); }
+
+  applyVisibility(change) {
+    const chunk = this.get(change.cx, change.cy);
+    if (!chunk || (chunk.visibility.get(change.seq)?.editId ?? 0) >= change.editId) return false;
+    chunk.visibility.set(change.seq, change);
+    this.#dirtyAround(chunk);
+    return true;
+  }
+
+  #hidden(chunk, seq) { return chunk.fates.has(seq) || chunk.visibility.get(seq)?.hidden; }
+
+  *staticStrokes(ownOnly = false) {
+    for (const chunk of this.chunks.values()) {
+      for (const stroke of chunk.strokes.values()) {
+        if (!this.#hidden(chunk, stroke.seq) && (!ownOnly || chunk.own.has(stroke.seq))) yield stroke;
+      }
+    }
   }
 
   setFates(cx, cy, fates) {
@@ -95,8 +117,7 @@ export class ChunkStore {
   }
 
   hasStrokes() {
-    for (const chunk of this.chunks.values()) if (chunk.strokes.size) return true;
-    return false;
+    return !this.staticStrokes().next().done;
   }
 
   allLoaded(list) { return list.every(([cx, cy]) => this.isLoaded(cx, cy)); }
@@ -120,7 +141,7 @@ export class ChunkStore {
           if (!source) continue;
           for (const stroke of source.strokes.values()) {
             const [bx0, by0, bx1, by1] = stroke.box;
-            if (!source.fates.has(stroke.seq) && bx1 > x0 && bx0 < x1 && by1 > y0 && by0 < y1) strokes.push(stroke);
+            if (!this.#hidden(source, stroke.seq) && bx1 > x0 && bx0 < x1 && by1 > y0 && by0 < y1) strokes.push(stroke);
           }
         }
       }

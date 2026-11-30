@@ -1,6 +1,6 @@
 # Agent guide: CollabPad «Живой холст» / "Living Canvas"
 
-**collabpad.ru** is a shared play world where drawings come alive: people draw (no undo), lasso
+**collabpad.ru** is a shared play world where drawings come alive: people draw, lasso
 a drawing and press **ОЖИВИ** / **ALIVE**; a VLM classifies it, the server rigs a sprite from the
 user's own lines, and the object lives in a server-authoritative world simulation that every
 viewer sees. Python 3.12 + FastAPI + python-socketio + SQLite on the server, vanilla JS + Vite +
@@ -22,8 +22,9 @@ If anything is unclear or contradicts reality, **stop and ask the human**.
 
 ## Rules
 
-1. **No undo is sacred.** `stroke` and `stroke_fate` rows are never updated or deleted; DB
-   triggers enforce it. A stroke's fate (consumed, destroyed, fossil) is a new `stroke_fate` row.
+1. **Ink and simulation fates are immutable.** `stroke` and `stroke_fate` rows are never updated or deleted.
+   Erasing, undo and redo append visibility edits for the session's own strokes. A simulation fate
+   (consumed, destroyed, fossil) is a new `stroke_fate` row and takes precedence over visibility edits.
 2. **Exactly one Uvicorn worker** and **one simulation process** (started by the app). The main
    process is the only DB writer. The server is the only source of truth for the world.
 3. **Never touch production.** No ssh/scp/rsync, never run any deploy script, and **never

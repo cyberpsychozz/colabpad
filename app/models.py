@@ -21,6 +21,7 @@ from app.errors import AppError
 CANVAS_ID = r"^(world|[A-Za-z0-9_-]{10})$"
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 Point = tuple[Number, Number, Number]
+StrokeKind = Literal["ink", "fill", "marks"]
 
 
 def check_id(canvas_id: str) -> str:
@@ -75,6 +76,9 @@ class StrokeIn(WireModel):
     client_id: str
     color: str = Field(pattern=r"^#[0-9A-Fa-f]{6}$")
     width: Number
+    kind: StrokeKind = "ink"
+    # The drag this piece came from: erasing, undo and redo treat its pieces as one.
+    gesture_id: UUID | None = None
     points: list[Point] = Field(min_length=2)
 
     @field_validator("client_id")
@@ -105,7 +109,23 @@ class StrokeIn(WireModel):
             raise ValueError("Point out of bounds")
         if chunk_of(points, context["chunk"], (width, height)) is None:
             raise ValueError("Stroke crosses a chunk border")
+        kind = info.data.get("kind")
+        if kind in {"fill", "marks"}:
+            if len(points) % 2:
+                raise ValueError("Expected point pairs")
+            if kind == "fill" and any(
+                a[0] >= b[0] or a[1] >= b[1] for a, b in zip(points[::2], points[1::2])
+            ):
+                raise ValueError("A fill rectangle must have positive area")
         return points
+
+
+class StrokeEditIn(WireModel):
+    canvas_id: str = Field(pattern=CANVAS_ID)
+    client_id: UUID
+    hidden: bool = Field(strict=True)
+    seqs: list[Annotated[int, Field(strict=True, gt=0, le=2**53 - 1)]] = Field(default_factory=list, max_length=400)
+    stroke_ids: list[UUID] = Field(default_factory=list, max_length=400)
 
 
 class AliveIn(WireModel):
@@ -165,6 +185,7 @@ class StrokeOut(WireModel):
     seq: int
     color: str
     width: float
+    kind: StrokeKind = "ink"
     points: list[Point]
     cx: int
     cy: int
@@ -177,11 +198,19 @@ class FateOut(WireModel):
     entity_id: str | None
 
 
+class VisibilityOut(WireModel):
+    seq: int
+    edit_id: int
+    hidden: bool
+
+
 class ChunkOut(WireModel):
     strokes: list[StrokeOut]
     fates: list[FateOut]
     entities: list[dict[str, Any]]
     fossils: list[dict[str, Any]] = []
+    own_seqs: list[int] = []
+    visibility: list[VisibilityOut] = []
     last_seq: int
     tick: int
 

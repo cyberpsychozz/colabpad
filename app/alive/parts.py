@@ -238,9 +238,13 @@ def split(cutout: Cutout, parts: dict[str, Any], pad: int, box_px: Any,
     """Body strokes and part strokes, in world coordinates, with each part's pivot.
     A walker also gets the legs the VLM missed (hanging_legs)."""
     assert cutout.strokes is not None
+    fills = [stroke for stroke in cutout.strokes if stroke.get("kind") == "fill"]
+    ink = [stroke for stroke in cutout.strokes if stroke.get("kind") != "fill"]
+    if not ink:
+        return Split(fills, [])
     step = STEP_PX / cutout.scale  # world units
     prepared = []
-    for chain in chains(cutout.strokes):
+    for chain in chains(ink):
         points: list[list[float]] = []
         for k, piece in enumerate(chain):
             dense = curve(piece["points"], step)
@@ -324,6 +328,9 @@ def split(cutout: Cutout, parts: dict[str, Any], pad: int, box_px: Any,
     legs = sorted((p for p in result if p.kind == "legs"), key=lambda p: p.pivot[0])
     for n, leg in enumerate(legs):
         leg.index = n
+    if fills:
+        body.extend(fills)
+        body.sort(key=lambda stroke: stroke.get("seq", 0))
     return Split(body, result)
 
 
@@ -478,7 +485,9 @@ def split_named(cutout: Cutout, parts: list[Any]) -> dict[str, list[Stroke]]:
     wheels = [r for r in found if getattr(parts[r.index], 'kind', None) == 'wheel']
     others = [r for r in found if r not in wheels]
     result = {'body': [], **{p.id: [] for p in parts}}
-    for chain in chains(cutout.strokes or []):
+    strokes = cutout.strokes or []
+    fills = [stroke for stroke in strokes if stroke.get("kind") == "fill"]
+    for chain in chains([stroke for stroke in strokes if stroke.get("kind") != "fill"]):
         sampled = [(stroke, curve(stroke['points'], STEP_PX / cutout.scale)) for stroke in chain]
         logical = ([p for i, (_, points) in enumerate(sampled) for p in (points if i == 0 else points[1:])]
                    if wheels else [])
@@ -514,4 +523,20 @@ def split_named(cutout: Cutout, parts: list[Any]) -> dict[str, list[Stroke]]:
                 piece = points[start:min(len(points),end+2)]
                 if len(piece) >= 2:
                     result[owner].append({**stroke, 'points': piece, 'dense': True})
+    for stroke in fills:
+        grouped: dict[str, list] = {}
+        points = stroke["points"]
+        for a, b in zip(points[::2], points[1::2]):
+            fx, fy = to_frame(cutout, 0, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+            matches = [r for r in others if r.contains(fx, fy)]
+            for wheel in wheels:
+                if all(wheel.in_circle(*to_frame(cutout, 0, x, y)) for x in (a[0], b[0]) for y in (a[1], b[1])):
+                    matches.append(wheel)
+            owner = parts[min(matches, key=lambda r: r.closeness(fx, fy)).index].id if matches else "body"
+            grouped.setdefault(owner, []).extend((a, b))
+        for owner, rectangles in grouped.items():
+            result[owner].append({**stroke, "points": rectangles})
+    if fills:
+        for layer in result.values():
+            layer.sort(key=lambda stroke: stroke.get("seq", 0))
     return result

@@ -44,8 +44,12 @@ class FateRepo:
         fated = {
             row[0]
             for row in self.db.execute(
-                f"SELECT DISTINCT seq FROM stroke_fate WHERE canvas_id=? AND seq IN ({marks})",
-                (canvas_id, *seqs),
+                f"SELECT DISTINCT seq FROM stroke_fate WHERE canvas_id=? AND seq IN ({marks})"
+                f" UNION SELECT v.seq FROM stroke_visibility v JOIN stroke_edit e ON e.id=v.edit_id"
+                f" WHERE v.canvas_id=? AND v.seq IN ({marks}) AND e.hidden=1 AND NOT EXISTS ("
+                " SELECT 1 FROM stroke_visibility newer WHERE newer.canvas_id=v.canvas_id"
+                " AND newer.seq=v.seq AND newer.edit_id>v.edit_id)",
+                (canvas_id, *seqs, canvas_id, *seqs),
             )
         }
         return set(seqs) - fated
