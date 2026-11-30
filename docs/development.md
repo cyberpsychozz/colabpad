@@ -153,7 +153,7 @@ Google Chrome; сам собирает фронтенд и поднимает с
 The optional description next to ALIVE invokes choreography v1 (spec §4a). It uses the
 same `VLM_API_KEY`, `VLM_PROXY_URL` and daily budget as classification;
 `config/vlm.yaml` sets generation output tokens and performance limits.
-`parts.md` v4 identifies geometry from the image alone; after preparing the actual
+`parts.md` v5 identifies geometry from the image alone; after preparing the actual
 layers/pivots, `generate.md` v3 composes motion from text and fixed geometry only.
 `motion_model` / `motion_fallback_model` optionally select a separate text LLM;
 otherwise the vision models are used. Both stages share one job deadline and budget.

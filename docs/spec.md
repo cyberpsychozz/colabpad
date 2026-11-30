@@ -240,7 +240,7 @@ There is no manual chooser or procedural-animation fallback for this operation.
 
 Generation uses two sequential schema-constrained OpenRouter operations:
 `Vlm.identify_parts(image_png)` receives only the padded raster (no action text),
-using `prompts/parts.md` v4. `Vlm.animate(prepared_drawing, description)` receives
+using `prompts/parts.md` v5. `Vlm.animate(prepared_drawing, description)` receives
 only text: the fixed prepared geometry and the requested action, using
 `prompts/generate.md` v3. The motion schema has no parts, boxes, pivots or labels;
 it cannot replace geometry. The compiler combines its tracks with the prepared
@@ -294,7 +294,13 @@ invalid; boxes are not guessed or silently repaired. Errors name the part and fi
 assigned to actual stroke layers before motion planning.
 A single joint limb occupying at least 60% of
 a separate stroke's arc length keeps the short remaining attachment stub when the
-stroke has only one ownership transition. Open joint strokes offer their endpoints
+stroke has only one ownership transition. A non-wheel part that owns at least one
+whole stroke was drawn separately and takes no fragments of other strokes: its
+samples on mixed strokes return to the remaining owners (a stick figure's arm boxes
+whose edge lies on the torso leave the torso whole with the body). If one joint part
+then owns at least 60% of such a stroke's arc length, it takes the whole stroke
+regardless of the number of transitions (a head circle whose bottom an arm box
+grazed stays one head). Open joint strokes offer their endpoints
 near body ink (within the widest stroke width + 3% of raster long side + 2.5 raster
 px). A stroke whose endpoints are within three stroke widths is treated as closed:
 its nearest body-contact contour samples are candidates instead of its start/end.
