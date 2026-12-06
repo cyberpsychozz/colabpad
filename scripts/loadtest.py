@@ -50,6 +50,7 @@ from app.alive.builtin import ensure_builtin_sprites  # noqa: E402
 from app.config import GameConfig  # noqa: E402
 from app.db import connect  # noqa: E402
 from app.repo import Repository  # noqa: E402
+from app.repo.canvases import now_ms  # noqa: E402
 
 CHUNK = 1024
 # The populated block of chunks (columns x rows), top-left at chunk (1, 1).
@@ -74,7 +75,9 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-def seed_database(data_dir: Path, entities: int, rng: random.Random) -> dict[str, Any]:
+def seed_database(
+    data_dir: Path, entities: int, viewers: int, rng: random.Random
+) -> tuple[dict[str, Any], list[str]]:
     """A fresh database with the shared world, built-in sprites and `entities` living things."""
     config = GameConfig(ROOT / "config")
     connection = connect(str(data_dir / "collabpad.db"))
@@ -105,8 +108,14 @@ def seed_database(data_dir: Path, entities: int, rng: random.Random) -> dict[str
     car = insert("vehicle", {"locomotion": "none", "variant": "car", "sizeClass": "M"}, x0 + 500, y0 + 500)
     remote = insert("remote", {"locomotion": "none", "sizeClass": "S"}, x0 + 560, y0 + 520)
     connection.execute("COMMIT")
+    cookies = []
+    for index in range(viewers):
+        session = repo.create_session("ru")
+        code = "123456"
+        repo.store_login_code(session["id"], f"load-{index}@example.test", "ru", code, now_ms() + 60_000)
+        cookies.append(f"cp_session={repo.redeem_login_code(session, code, 5)}")
     connection.close()
-    return {"car": car, "remote": remote}
+    return {"car": car, "remote": remote}, cookies
 
 
 class Client:
@@ -281,7 +290,7 @@ async def main() -> None:
     data_dir = Path(tempfile.mkdtemp(prefix="collabpad-load-"))
     server = None
     try:
-        ids = seed_database(data_dir, args.entities, rng)
+        ids, cookies = seed_database(data_dir, args.entities, args.clients, rng)
         port = free_port()
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
         env.update(DATA_DIR=str(data_dir), DB_PATH="", PORT=str(port), SIM_MODE="process",
@@ -326,11 +335,6 @@ async def main() -> None:
                 await asyncio.sleep(0.1)
             else:
                 raise SystemExit("server did not start:\n" + "\n".join(log_tail))
-            cookies = []
-            for _ in range(args.clients):
-                response = await http.get("/api/me", headers={"Accept-Language": "ru"})
-                cookies.append(f"cp_session={response.cookies['cp_session']}")
-                http.cookies.clear()
 
         ws_url = f"ws://127.0.0.1:{port}/socket.io/?EIO=4&transport=websocket"
         clients = [Client(ws_url, cookie, estimate_wire=n < 5) for n, cookie in enumerate(cookies)]
@@ -368,7 +372,7 @@ async def main() -> None:
         sampler = asyncio.create_task(sample_cpu())
         print(f"measuring for {args.seconds} s (control probe runs meanwhile)")
         async with httpx.AsyncClient(base_url=base) as http:
-            chunk = (await http.get("/api/canvases/world/chunks/1/1")).json()
+            chunk = (await http.get("/api/canvases/world/chunks/1/1", headers={"Cookie": cookies[0]})).json()
         ids["car_ref"] = next(e["ref"] for e in chunk["entities"] if e["id"] == ids["car"])
         probe = asyncio.create_task(control_probe(clients[0], ids))
         acks = asyncio.create_task(ack_probe(clients[1], args.seconds - 1))

@@ -17,7 +17,7 @@ viewport:
 stroke:
   rate: 30/10
 alive:
-  quota_per_day: {anon: 10, free: 20, plus: 50}
+  quota_per_day: {anon: 0, free: 20, plus: 50}
   # Quota days roll over at Moscow midnight (UTC+3, no daylight saving).
   quota_utc_offset_hours: 3
   min_interval_s: 5
@@ -31,6 +31,9 @@ alive:
   choose_timeout_s: 20
   hard_timeout_s: 25
   queue: {concurrency: 4, max_queued: 100}
+moderation:
+  strike_limit: 3
+  ban_days: 7
 population:
   per_label_per_chunk: 8
   living_per_chunk: 60

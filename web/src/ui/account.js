@@ -128,7 +128,7 @@ function signedIn(body, me) {
 
 async function fillWorlds(box, plus) {
   let list;
-  try { list = await getWorlds(); } catch (error) { box.replaceChildren(element('p', {}, errorText(error.code))); return; }
+  try { list = await getWorlds(); } catch (error) { box.replaceChildren(element('p', {}, errorText(error.code, error.details))); return; }
   const problem = element('p', { class: 'form-error', role: 'alert' });
   const run = async fn => {
     problem.textContent = '';

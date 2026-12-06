@@ -96,6 +96,7 @@ class Control:
         for other_id, other in list(self.leases.items()):
             if other.sid == sid and other_id != payload.controller_id:
                 await self.revoke(other_id, "released")
+        self.realtime.require_account(sid)
         until = now + self.limits["control"]["lease_s"]
         session = self.realtime.get_repo().get_session(self.realtime.sessions.get(sid))
         self.leases[payload.controller_id] = Lease(

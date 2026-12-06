@@ -28,7 +28,11 @@ export class WorldSync {
       this.syncClock();
     });
     this.socket.on('disconnect', () => { this.epoch++; this.ready = false; this.state(); });
-    this.socket.on('connect_error', () => { this.ready = false; this.state(); });
+    this.socket.on('connect_error', error => {
+      this.ready = false;
+      this.state();
+      if (error?.data?.code) this.onError(error.data.code, error.data.details);
+    });
     this.socket.on('stroke:new', stroke => {
       if (!this.stopped && this.store.addStroke(stroke)) this.onChange();
     });
@@ -37,7 +41,7 @@ export class WorldSync {
     });
     for (const name of ['alive:goo', 'alive:progress', 'alive:parts', 'alive:choose', 'alive:failed', 'world:event',
       'world:snapshot', 'world:delta', 'control:granted', 'control:revoked', 'canvas:frozen',
-      'canvas:kicked', 'canvas:role', 'cursor:move', 'cursor:leave']) {
+      'canvas:kicked', 'canvas:role', 'cursor:move', 'cursor:leave', 'world:banned']) {
       this.socket.on(name, data => { if (!this.stopped) this.onEvent(name, data); });
     }
   }
@@ -97,7 +101,7 @@ export class WorldSync {
           if (!current()) { this.refetchAll = true; this.viewportDirty = true; continue; }
           if (!reply.ok) {
             const code = reply.error?.code || 'INTERNAL';
-            if (code !== 'RATE_LIMITED' && code !== 'INTERNAL') { this.onError(code); return; }
+            if (code !== 'RATE_LIMITED' && code !== 'INTERNAL') { this.onError(code, reply.error?.details); return; }
             throw new Error(code);
           }
           this.store.retain(chunks);
@@ -111,7 +115,11 @@ export class WorldSync {
           if (!this.ready) { this.ready = true; this.state(); this.flush(); }
           // Stay under the server's viewport rate limit when panning continuously.
           if (this.viewportDirty) await this.sleep(300);
-        } catch {
+        } catch (error) {
+          if (current() && ['UNAUTHENTICATED', 'WORLD_BANNED'].includes(error?.code)) {
+            this.onError(error.code, error.details);
+            return;
+          }
           this.refetchAll ||= full; this.viewportDirty = true;
           if (!current() || !this.socket.connected) continue;
           failures++;
@@ -150,7 +158,7 @@ export class WorldSync {
           if (code === 'NOT_JOINED') { this.ready = false; this.refetchAll = true; this.requestViewport(); break; }
           if (code === 'INTERNAL') throw new Error(code);
           this.outbox.shift();
-          this.onError(code);
+          this.onError(code, reply.error?.details);
           this.state();
         } catch {
           if (!this.ready || !this.socket.connected || this.stopped) break;

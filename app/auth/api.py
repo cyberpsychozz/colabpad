@@ -73,9 +73,6 @@ def auth_router(rate: str) -> APIRouter:
         if session is None:
             raise AppError("CODE_EXPIRED", "code")
         credential = repo.redeem_login_code(session, code, state.config.limits["auth"]["code_attempts"])
-        if not session["user_id"]:
-            account = repo.get_session(session["id"])
-            state.alive.link_subject(repo.subject_of(session), repo.subject_of(account))
         await disconnect_session(request, session["id"])
         response = Response(status_code=204)
         set_session_cookie(request, response, credential)

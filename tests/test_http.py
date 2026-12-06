@@ -8,12 +8,15 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app, create_asgi
+from tests.accounts import sign_in
 
 
 def test_canvas_and_chunk_contract(
     client: TestClient, application: FastAPI, add_stroke: Callable[..., dict[str, Any]]
 ) -> None:
     assert client.get("/api/health").json() == {"ok": True}
+    assert client.post("/api/canvases", json={"title": "x"}).status_code == 401
+    sign_in(application, client)
     world = client.get("/api/canvases/world").json()
     assert set(world) == {
         "id", "kind", "title", "role", "owner", "frozen", "bounds", "spawn", "limits", "palette",
@@ -44,7 +47,6 @@ def test_canvas_and_chunk_contract(
     assert [s["seq"] for s in other["strokes"]] == [4] and other["fates"] == []
     assert client.get("/docs").status_code == 200
     assert client.get("/api/health").headers["cache-control"] == "no-store"
-    assert client.post("/api/canvases", json={"title": "x"}).status_code == 401
 
 
 @pytest.mark.parametrize(
@@ -60,8 +62,9 @@ def test_canvas_and_chunk_contract(
     ],
 )
 def test_errors(
-    client: TestClient, path: str, code: str, status: int, field: str | None
+    application: FastAPI, client: TestClient, path: str, code: str, status: int, field: str | None
 ) -> None:
+    sign_in(application, client)
     response = client.get(path)
     assert response.status_code == status
     assert response.json()["ok"] is False
@@ -92,6 +95,7 @@ def test_limits_and_config_reach_browser(tmp_path: Path) -> None:
         )
     )
     with TestClient(create_asgi(app)) as client:
+        sign_in(app, client)
         data = client.get("/api/canvases/world").json()
         assert data["palette"] == ["#123456", "#ffffff"]
         assert data["limits"]["brushWidthMax"] == 8

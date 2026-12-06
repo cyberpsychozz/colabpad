@@ -5,7 +5,6 @@ import { $, element, localize, storage } from './ui/dom.js';
 import { putLocale } from './api.js';
 import { loadMe } from './me.js';
 import { accountButton } from './ui/account.js';
-import { passGate } from './ui/gate.js';
 import { DOCS } from './legal.js';
 import { openLegal } from './ui/legal.js';
 import { openBillingReturn, openPlans } from './ui/plans.js';
@@ -46,8 +45,6 @@ async function route() {
   const path = location.pathname;
   const slug = path.match(/^\/p\/([A-Za-z0-9_-]{10})$/)?.[1];
   if (path === '/w' || slug) {
-    // Free viewers see ads; with an ad blocker on, the world is neither mounted nor connected.
-    if (me.ads) await passGate(root);
     cleanup = await openWorld(root, slug || WORLD_ID);
   } else if (path === '/plans') cleanup = openPlans(root);
   else if (path === '/billing/return') cleanup = openBillingReturn(root);

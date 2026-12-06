@@ -14,7 +14,8 @@ import { createControl } from './control.js';
 import { currentMe } from '../me.js';
 import { accountButton, openAccount } from './account.js';
 import { brand, languageSwitch, refreshLanguageSwitch } from './chrome.js';
-import { mountAds } from './gate.js';
+import { errorText } from './errors.js';
+import { mountAds, passGate } from './gate.js';
 import { shareButton } from './share.js';
 import { element, localize, toast } from './dom.js';
 import { cursorLabel } from './cursors.js';
@@ -23,6 +24,31 @@ import { createTools } from './tools.js';
 const LASSO_MAX_POINTS = 500;
 const DRAG_SEND_MS = 220;      // under the server's 5 interactions a second
 const DOUBLE_CLICK_MS = 350;
+
+function showWorldAccess(root, code, details, refused = false) {
+  const heading = element('h2', { tabindex: '-1' });
+  const action = code === 'UNAUTHENTICATED'
+    ? element('button', { class: 'button primary', type: 'button', 'data-i18n': 'account.signIn', onclick: openAccount })
+    : code === 'WORLD_BANNED'
+      ? element('button', { class: 'button', type: 'button', 'data-i18n': 'canvas.retry', onclick: () => location.reload() })
+      : element('a', { class: 'button', href: '/w', 'data-i18n': 'landing.enter' });
+  const reason = refused ? [element('p', { 'data-i18n': 'err.UNSAFE_CONTENT' })] : [];
+  const message = element('div', { class: 'world-loading' }, heading, ...reason, action);
+  const account = code === 'UNAUTHENTICATED' ? [] : [accountButton()];
+  const page = element('div', { class: 'world' },
+    element('header', { class: 'world-bar' }, brand(), element('span', { class: 'spacer' }), ...account, languageSwitch()),
+    element('div', { class: 'world-body' }, element('div', { class: 'world-stage' }, message)));
+  root.replaceChildren(page);
+  function refresh() {
+    heading.textContent = code === 'FORBIDDEN_ROLE' ? t('canvas.noAccess')
+      : code === 'UNAUTHENTICATED' ? t('canvas.signInRequired') : errorText(code, details);
+    localize(page);
+    refreshLanguageSwitch(page);
+  }
+  refresh();
+  heading.focus();
+  return onLocaleChange(refresh);
+}
 
 export async function openWorld(root, canvasId) {
   let alive = true;
@@ -39,27 +65,20 @@ export async function openWorld(root, canvasId) {
   const body = element('div', { class: 'world-body' }, stage);
   const page = element('div', { class: 'world' }, bar, body);
   root.replaceChildren(page);
-  // Ad space goes in before the world loads, so the canvas never changes size for it; after
-  // the page is in the document, because the ad loader looks its containers up by id.
-  if (currentMe().ads) mountAds(body, stage, currentMe().adBlocks || {});
   localize(page);
 
   let config;
   try { config = await getCanvas(canvasId); }
   catch (error) {
-    if (!alive) return () => {};
-    const key = error.code === 'FORBIDDEN_ROLE' ? 'canvas.noAccess'
-      : error.code === 'NOT_FOUND' || error.code === 'VALIDATION_FAILED' ? 'err.NOT_FOUND' : 'err.NETWORK';
-    loading.replaceChildren(element('h2', { 'data-i18n': key }),
-      error.code === 'FORBIDDEN_ROLE' && !currentMe().user
-        ? element('button', { class: 'button primary', type: 'button', 'data-i18n': 'account.signIn', onclick: openAccount })
-        : element('a', { class: 'button', href: '/w', 'data-i18n': 'landing.enter' }));
-    status.hidden = true;
-    localize(loading);
-    const stop = onLocaleChange(() => { localize(page); refreshLanguageSwitch(page); });
-    return () => { alive = false; stop(); };
+    const code = error.code === 'VALIDATION_FAILED' ? 'NOT_FOUND' : error.code || 'NETWORK';
+    return showWorldAccess(root, code, error.details);
   }
-  if (!alive) return () => {};
+  if (currentMe().ads) {
+    await passGate(root);
+    root.replaceChildren(page);
+    // Reserve the ad space before the first canvas resize.
+    mountAds(body, stage, currentMe().adBlocks || {});
+  }
 
   if (config.owner) status.after(shareButton(canvasId));
   if (config.kind === 'private') bar.querySelector('.brand').after(element('span', { class: 'world-title' }, config.title || ''));
@@ -80,6 +99,13 @@ export async function openWorld(root, canvasId) {
   const vfx = new Vfx();
   let connection = { connected: false, pending: 0 };
   let active = null, lasso = null, frame = 0, drewHere = false, started = false, lastFrame = performance.now();
+  let stopAccessScreen = null;
+
+  function accessError(code, details, refused = false) {
+    if (!alive) return;
+    closeWorld();
+    stopAccessScreen = showWorldAccess(root, code, details, refused);
+  }
 
   const sync = new WorldSync({
     canvasId, store,
@@ -88,7 +114,10 @@ export async function openWorld(root, canvasId) {
     onEvent: (name, data) => worldEvent(name, data),
     onClock: (serverTime, sent, received) => { entities.clock.sample(serverTime, sent, received); schedule(); },
     onChunk: (cx, cy, data) => entities.setChunk(cx, cy, data.entities),
-    onError(code) { toast(t(has(`err.${code}`) ? `err.${code}` : 'canvas.unsaved')); schedule(); },
+    onError(code, details) {
+      if (['WORLD_BANNED', 'UNAUTHENTICATED'].includes(code)) accessError(code, details);
+      else { toast(t(has(`err.${code}`) ? `err.${code}` : 'canvas.unsaved')); schedule(); }
+    },
   });
 
   const tools = createTools({
@@ -105,6 +134,7 @@ export async function openWorld(root, canvasId) {
     getLasso: () => lasso,
     clearLasso: () => { lasso = null; },
     restoreLasso: saved => { lasso = saved; },
+    onAccessError: accessError,
   });
   localize(lassoPanel);
   const control = createControl({ sync, stage, entities, onChange: () => schedule() });
@@ -112,6 +142,10 @@ export async function openWorld(root, canvasId) {
 
   // Everything the server tells us about the living world.
   function worldEvent(name, data) {
+    if (name === 'world:banned') {
+      accessError('WORLD_BANNED', { until: data.until }, data.refused);
+      return;
+    }
     const now = performance.now();
     // One world:delta per tick, with a part for every watched chunk that changed.
     if (name === 'world:delta') for (const chunk of data.chunks) entities.applyDelta(chunk, now);
@@ -434,7 +468,8 @@ export async function openWorld(root, canvasId) {
   resize();
   sync.start();
 
-  return () => {
+  function closeWorld() {
+    if (!alive) return;
     alive = false;
     control.release();
     control.destroy();
@@ -447,5 +482,10 @@ export async function openWorld(root, canvasId) {
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('beforeunload', beforeUnload);
+  }
+
+  return () => {
+    closeWorld();
+    stopAccessScreen?.();
   };
 }

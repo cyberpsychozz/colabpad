@@ -3,10 +3,9 @@
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
-# The only migrations: 2 → 3 moved payments from YooKassa to Robokassa (docs/spec.md §5),
-# 3 → 4 adds soft-delete for private canvases so immutable strokes stay intact.
+# Migrations from earlier Living Canvas releases (docs/spec.md §5).
 MIGRATIONS = {
     2: """
         ALTER TABLE payment RENAME TO payment_yookassa;
@@ -15,6 +14,13 @@ MIGRATIONS = {
     """,
     3: """
         ALTER TABLE canvas ADD COLUMN deleted_at INTEGER;
+    """,
+    4: """
+        CREATE TABLE world_moderation (
+            user_id TEXT PRIMARY KEY NOT NULL REFERENCES app_user(id),
+            strike_count INTEGER NOT NULL CHECK (strike_count >= 0),
+            banned_until INTEGER
+        );
     """,
 }
 

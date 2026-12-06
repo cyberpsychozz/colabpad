@@ -5,6 +5,7 @@ from typing import Any
 from app.repo.canvases import now_ms
 from app.retention import DAY_S, Retention
 from app.sim.bridge import actors_of
+from tests.accounts import sign_in
 from tests.test_alive import alive, make, wait  # noqa: F401  (make is a fixture)
 from tests.test_sim_bridge import on_loop
 
@@ -37,6 +38,8 @@ def test_my_events_lists_what_happened_to_my_entities(make: Any) -> None:
     assert client.get(f"/api/me/events?since={body['next']}").json()["events"] == []
     # Another visitor sees none of it.
     client.cookies.clear()
+    assert client.get("/api/me/events").status_code == 401
+    sign_in(world.app, client)
     assert client.get("/api/me/events").json()["events"] == []
 
 

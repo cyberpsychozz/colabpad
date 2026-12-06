@@ -1175,6 +1175,8 @@ footer {
   display:grid;
   place-content:center;
   justify-items:center;
+  padding:16px;
+  text-align:center;
   gap:14px;
   background:var(--paper)
 }
@@ -1182,6 +1184,7 @@ footer {
   font-size:18px;
   font-weight:600
 }
+.world-loading h2:focus { outline:none }
 .lasso-panel {
   position:absolute;
   transform:translateX(-50%);

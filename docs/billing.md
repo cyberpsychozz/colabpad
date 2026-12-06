@@ -53,7 +53,7 @@ startup (`Robokassa: live mode`).
 
 The payment tables had to change. Raising the schema version without a migration would have
 made the production database refuse to start, and wiping it would lose every stroke. So
-`app/db.py` has a single migration from version 2 to 3, which runs on the first start:
+`app/db.py` runs the payment migration from version 2 to 3 on the first start:
 
 - the old YooKassa `payment` table is kept, renamed `payment_yookassa` (payment rows are never
   deleted);
@@ -61,9 +61,8 @@ made the production database refuse to start, and wiping it would lose every str
   can't charge it. Its place is the empty `parent_inv_id`;
 - everything else is untouched. Active Plus subscriptions stay active until their period ends.
 
-A later migration, 3 → 4, only adds the empty `canvas.deleted_at` for deleting private worlds
-(spec §5); a version 2 database goes through both in one start. Any other old version is still
-refused at startup.
+Later migrations add private-world soft deletion (3 → 4) and account moderation (4 → 5).
+A version 2 database goes through all three in one start. See spec §5.
 
 ## Still to do (for the human)
 

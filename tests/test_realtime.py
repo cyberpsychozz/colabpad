@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.realtime.rooms import Rooms
+from tests.accounts import sign_in
 from tests.conftest import payload, private_canvas
 
 
@@ -38,6 +39,8 @@ def test_rooms_track_subscribers_per_chunk() -> None:
 
 def test_viewport_strokes_limits_and_errors(client: TestClient, application: FastAPI) -> None:
     realtime = application.state.realtime
+    sign_in(application, client)
+    realtime.sessions["a"] = application.state.repo.cookie_session(client.cookies["cp_session"])["id"]
     realtime.sio.emit = AsyncMock()
     realtime.sio.enter_room = AsyncMock()
     realtime.sio.leave_room = AsyncMock()
@@ -97,6 +100,7 @@ def test_real_socketio_protocol_and_payload_limit(
     client: TestClient, application: FastAPI
 ) -> None:
     canvas = private_canvas(application.state.repo)
+    sign_in(application, client)
     with client.websocket_connect(
         "/socket.io/?EIO=4&transport=websocket", headers={"Upgrade": "websocket"}
     ) as ws:

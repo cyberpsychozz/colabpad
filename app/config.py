@@ -107,6 +107,12 @@ class Flags(BaseModel):
     sleep_catchup: bool
 
 
+class ModerationLimits(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    strike_limit: int = Field(3, strict=True, gt=0)
+    ban_days: int = Field(7, strict=True, gt=0)
+
+
 class _Seller(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = ""
@@ -145,6 +151,7 @@ class GameConfig:
             read("balance"),
         )
         self.limits, self.vlm, self.billing = read("limits"), read("vlm"), read("billing")
+        self.moderation = ModerationLimits.model_validate(self.limits.get("moderation", {}))
         legal = directory / "legal.yaml"
         self.legal = Legal.model_validate(read("legal")) if legal.is_file() else Legal()
         # Served as-is at /ads.txt (the IAB list of authorized ad sellers); optional.
