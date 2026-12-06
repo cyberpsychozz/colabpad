@@ -33,6 +33,7 @@ from app.db import connect
 from app.errors import AppError, validation_error
 from app.i18n import pick_locale, translate
 from app.models import CanvasOut, ChunkOut, ErrorOut, check_id
+from app.places.api import places_router
 from app.realtime.gateway import Realtime
 from app.repo import Repository
 from app.retention import Retention
@@ -135,6 +136,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         settings.sprites_dir.mkdir(parents=True, exist_ok=True)
+        settings.places_dir.mkdir(parents=True, exist_ok=True)
         connection = connect(settings.db_path)
         application.state.repo = Repository(connection)
         world = config.limits["world"]
@@ -226,8 +228,8 @@ def create_app(
         response.headers["X-Frame-Options"] = "DENY"
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
-        elif request.url.path.startswith("/sprites/") and response.status_code == 200:
-            # Sprite files never change once written.
+        elif request.url.path.startswith(("/sprites/", "/places-media/")) and response.status_code == 200:
+            # Sprite and place preview files never change once written.
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         return response
 
@@ -260,11 +262,15 @@ def create_app(
     async def get_canvas(
         request: Request, canvas_id: str, session: Annotated[dict[str, Any], Depends(ensure_session)]
     ) -> dict[str, Any]:
-        canvas = application.state.repo.get_canvas(check_id(canvas_id))
+        repo = application.state.repo
+        canvas = repo.get_canvas(check_id(canvas_id))
         role = require_role(request, canvas, session, "viewer")
+        pw_meta = repo.place_world_meta(canvas["id"])
         return {
             "id": canvas["id"],
             "kind": canvas["kind"],
+            "place_world": pw_meta is not None,
+            "place_origin": pw_meta["origin"] if pw_meta else None,
             "title": canvas["title"],
             "role": role,
             "owner": bool(session["user_id"]) and canvas["owner_user_id"] == session["user_id"],
@@ -326,12 +332,18 @@ def create_app(
     application.state.mailer = mailer or build_mailer(settings)
     application.include_router(auth_router(config.limits["auth"]["code_rate"]))
     application.include_router(access_router())
+    application.include_router(places_router(config.limits["places"]))
     application.include_router(billing_router())
     application.include_router(create_router())
 
     # API routes precede static mounting and explicit SPA routes.
     application.mount(
         "/sprites", StaticFiles(directory=settings.sprites_dir, check_dir=False), name="sprites"
+    )
+    application.mount(
+        "/places-media",
+        StaticFiles(directory=settings.places_dir, check_dir=False),
+        name="places-media",
     )
     assets = settings.static_dir / "assets"
     if assets.is_dir():
@@ -354,6 +366,8 @@ def create_app(
     @application.get("/", include_in_schema=False)
     @application.get("/w", include_in_schema=False)
     @application.get("/p/{slug}", include_in_schema=False)
+    @application.get("/places", include_in_schema=False)
+    @application.get("/moderation", include_in_schema=False)
     @application.get("/plans", include_in_schema=False)
     @application.get("/billing/return", include_in_schema=False)
     @application.get("/about", include_in_schema=False)

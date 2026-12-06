@@ -88,6 +88,11 @@ class StrokeRepo:
                     [(edit.canvas_id, row["seq"], receipt["id"]) for row in pieces
                      if row["seq"] not in held and bool(row["hidden"]) != edit.hidden],
                 )
+                if any(row["seq"] not in held and bool(row["hidden"]) != edit.hidden for row in pieces):
+                    self.db.execute(
+                        "UPDATE place_world SET dirty=1, updated_at=? WHERE canvas_id=?",
+                        (now_ms(), edit.canvas_id),
+                    )
             else:
                 receipt = self.db.execute(
                     "SELECT id,hidden FROM stroke_edit WHERE canvas_id=? AND session_id=? AND client_id=?", key,
@@ -144,6 +149,10 @@ class StrokeRepo:
             self.db.execute(
                 "UPDATE canvas SET stroke_count=stroke_count+1 WHERE id=?",
                 (stroke.canvas_id,),
+            )
+            self.db.execute(
+                "UPDATE place_world SET dirty=1, updated_at=? WHERE canvas_id=?",
+                (created_at, stroke.canvas_id),
             )
             self.db.execute("COMMIT")
         except BaseException:

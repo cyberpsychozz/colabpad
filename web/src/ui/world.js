@@ -16,10 +16,13 @@ import { track } from '../analytics.js';
 import { createAlive } from './alive.js';
 import { createControl } from './control.js';
 import { currentMe } from '../me.js';
-import { accountButton, openAccount } from './account.js';
+import { accountButton, openAccount, openPrivateWorlds } from './account.js';
+import { openBackups } from './backups.js';
 import { brand, languageSwitch, refreshLanguageSwitch } from './chrome.js';
 import { mountAds } from './gate.js';
-import { shareButton } from './share.js';
+import { createNavMenu } from './menu.js';
+import { openPublish } from './places.js';
+import { openShare } from './share.js';
 import { element, localize, toast } from './dom.js';
 import { cursorLabel } from './cursors.js';
 import { createTools } from './tools.js';
@@ -39,8 +42,32 @@ export async function openWorld(root, canvasId) {
   const stage = element('div', { class: 'world-stage' }, canvas, hint, lassoPanel, loading);
   let showCursors = false;
   const cursors = new Map();
-  let cursorBtn = null;
-  const bar = element('header', { class: 'world-bar' }, brand(), status, accountButton(), languageSwitch());
+  let config = null;
+  const menu = createNavMenu(() => {
+    const worldItems = [];
+    if (config?.kind === 'private') {
+      worldItems.push({
+        key: showCursors ? 'cursors.hide' : 'cursors.show',
+        onclick: () => { showCursors = !showCursors; schedule(); },
+      });
+    }
+    if (config?.owner) {
+      if (currentMe().plan === 'plus') worldItems.push({ key: 'share.open', onclick: () => openShare(canvasId) });
+      if (config.placeWorld && config.placeOrigin === 'draft') {
+        worldItems.push({ key: 'publish.open', onclick: () => openPublish(canvasId, config.title || '') });
+      }
+      worldItems.push({ key: 'backups.open', onclick: () => openBackups(canvasId) });
+    }
+    const navItems = [
+      ...(canvasId !== 'world' ? [{ href: '/w', key: 'account.sharedWorld' }] : []),
+      { href: '/places', key: 'nav.gallery' },
+      { key: 'account.worlds', onclick: openPrivateWorlds },
+      ...(currentMe().moderator ? [{ href: '/moderation', key: 'nav.moderation' }] : []),
+    ];
+    return [...worldItems, ...(worldItems.length ? [{ divider: true }] : []), ...navItems];
+  });
+  const bar = element('header', { class: 'world-bar' },
+    brand(), status, menu.el, accountButton(), languageSwitch());
   const body = element('div', { class: 'world-body' }, stage);
   const page = element('div', { class: 'world' }, bar, body);
   root.replaceChildren(page);
@@ -49,10 +76,9 @@ export async function openWorld(root, canvasId) {
   if (currentMe().ads) mountAds(body, stage, currentMe().adBlocks || {});
   localize(page);
 
-  let config;
   try { config = await getCanvas(canvasId); }
   catch (error) {
-    if (!alive) return () => {};
+    if (!alive) { menu.destroy(); return () => {}; }
     const key = error.code === 'FORBIDDEN_ROLE' ? 'canvas.noAccess'
       : error.code === 'NOT_FOUND' || error.code === 'VALIDATION_FAILED' ? 'err.NOT_FOUND' : 'err.NETWORK';
     loading.replaceChildren(element('h2', { 'data-i18n': key }),
@@ -61,12 +87,11 @@ export async function openWorld(root, canvasId) {
         : element('a', { class: 'button', href: '/w', 'data-i18n': 'landing.enter' }));
     status.hidden = true;
     localize(loading);
-    const stop = onLocaleChange(() => { localize(page); refreshLanguageSwitch(page); });
-    return () => { alive = false; stop(); };
+    const stop = onLocaleChange(() => { localize(page); refreshLanguageSwitch(page); menu.refresh(); });
+    return () => { alive = false; stop(); menu.destroy(); };
   }
-  if (!alive) return () => {};
+  if (!alive) { menu.destroy(); return () => {}; }
 
-  if (config.owner) status.after(shareButton(canvasId));
   if (config.kind === 'private') bar.querySelector('.brand').after(element('span', { class: 'world-title' }, config.title || ''));
   localize(bar);
   const { limits, bounds } = config;
@@ -135,6 +160,8 @@ export async function openWorld(root, canvasId) {
       if (data.frozen !== config.frozen) location.reload();
     } else if (name === 'canvas:kicked') {
       location.replace('/w');
+    } else if (name === 'canvas:replaced') {
+      location.replace(`/p/${data.nextId}`);
     } else if (name === 'canvas:role') {
       if (data.role !== config.role) location.reload();
     } else if (name === 'cursor:move') {
@@ -254,17 +281,7 @@ export async function openWorld(root, canvasId) {
   let mode = null, spaceDown = false, pinch = null, grab = null, erasing = null, shape = null;
   let activePattern = 'solid', fillStart = null, lastClick = { id: null, at: 0 };
   const canPlay = config.role === 'editor' || config.role === 'player';
-  if (config.kind === 'private') {
-    showCursors = true;
-    // data-i18n, so a language switch relabels it (localize(page) on locale change).
-    cursorBtn = element('button', { class: 'button quiet', type: 'button', 'data-i18n': 'cursors.hide', onclick: () => {
-      showCursors = !showCursors;
-      cursorBtn.dataset.i18n = showCursors ? 'cursors.hide' : 'cursors.show';
-      cursorBtn.textContent = t(cursorBtn.dataset.i18n);
-      schedule();
-    } }, t('cursors.hide'));
-    bar.insertBefore(cursorBtn, bar.children[2]);
-  }
+  if (config.kind === 'private') showCursors = true;
   const draggable = new Set(['food', 'explosive', 'remote', 'doodle']);
   const local = event => { const rect = canvas.getBoundingClientRect(); return [event.clientX - rect.left, event.clientY - rect.top]; };
   const measure = () => {
@@ -542,7 +559,7 @@ export async function openWorld(root, canvasId) {
   window.addEventListener('beforeunload', beforeUnload);
   const observer = new ResizeObserver(resize);
   observer.observe(stage);
-  const stopLocale = onLocaleChange(() => { localize(page); refreshLanguageSwitch(page); tools.refresh(); alivePanel.refresh(); control.refresh(); refreshText(); schedule(); });
+  const stopLocale = onLocaleChange(() => { localize(page); refreshLanguageSwitch(page); menu.refresh(); tools.refresh(); alivePanel.refresh(); control.refresh(); refreshText(); schedule(); });
 
   // Deep link first, else the server's spawn point.
   const rect = stage.getBoundingClientRect();
@@ -562,6 +579,7 @@ export async function openWorld(root, canvasId) {
     clearTimeout(hashTimer);
     observer.disconnect();
     stopLocale();
+    menu.destroy();
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('beforeunload', beforeUnload);

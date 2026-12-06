@@ -173,12 +173,36 @@ class Billing:
                 # confirms at ResultURL makes the subscription active again.
                 repo.set_subscription_status(subscription["user_id"], "past_due")
                 await self.renew(subscription)
-        for canvas in repo.db.execute("SELECT * FROM canvas WHERE kind='private' AND deleted_at IS NULL").fetchall():
+        # 1. Ordinary Plus private rooms: freeze all when lapsed, unfreeze when active.
+        for canvas in repo.db.execute(
+            "SELECT * FROM canvas c WHERE c.kind='private' AND c.deleted_at IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM place_world pw WHERE pw.canvas_id = c.id)"
+        ).fetchall():
             frozen = self.lapsed(repo.get_subscription(canvas["owner_user_id"]), now)
             if frozen != bool(canvas["frozen"]):
                 repo.set_frozen(canvas["id"], frozen)
                 self.sim.send({"op": "freeze", "canvas": canvas["id"], "frozen": frozen})
                 await self.realtime.frozen(canvas["id"], frozen)
+
+        # 2. Downloaded gallery worlds (origin='cloned'): Plus keeps up to 5 active;
+        # without Plus, 4 older ones freeze and only the 1 latest stays active.
+        cloned_rows = repo.db.execute(
+            "SELECT c.id, c.owner_user_id, c.frozen, pw.updated_at, c.created_at"
+            " FROM canvas c JOIN place_world pw ON pw.canvas_id = c.id"
+            " WHERE c.deleted_at IS NULL AND pw.origin = 'cloned'"
+            " ORDER BY c.owner_user_id, pw.updated_at DESC, c.created_at DESC, c.id DESC"
+        ).fetchall()
+        seen_owner: dict[str, int] = {}
+        for row in cloned_rows:
+            owner_id = row["owner_user_id"]
+            rank = seen_owner.get(owner_id, 0)
+            seen_owner[owner_id] = rank + 1
+            is_lapsed = self.lapsed(repo.get_subscription(owner_id), now)
+            frozen = is_lapsed and rank >= 1
+            if frozen != bool(row["frozen"]):
+                repo.set_frozen(row["id"], frozen)
+                self.sim.send({"op": "freeze", "canvas": row["id"], "frozen": frozen})
+                await self.realtime.frozen(row["id"], frozen)
 
     async def renew(self, subscription: dict[str, Any]) -> bool:
         """Charge another month by repeating the first paid invoice. Off unless billing.recurring.

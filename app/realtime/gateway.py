@@ -35,6 +35,7 @@ class Realtime:
         self, settings: Settings, config: GameConfig, get_repo: Callable[[], Repository]
     ) -> None:
         self.settings = settings
+        self.config = config
         self.get_repo = get_repo
         self.chunk_size: int = config.limits["world"]["chunk_size"]
         self.max_chunks: int = config.limits["viewport"]["max_chunks"]
@@ -134,6 +135,14 @@ class Realtime:
             if session and session.get("user_id") == user_id:
                 await self._revoke_if_held(sid, canvas_id)
                 await self.sio.emit("canvas:kicked", {"canvasId": canvas_id}, to=sid)
+                await self.sio.disconnect(sid)
+
+    async def replace_canvas(self, old_id: str, next_id: str) -> None:
+        """Redirect active viewers when a private canvas is restored into a fresh replacement."""
+        for sid, (watched, _) in list(self.rooms.viewports.items()):
+            if watched == old_id:
+                await self._revoke_if_held(sid, old_id)
+                await self.sio.emit("canvas:replaced", {"canvasId": old_id, "nextId": next_id}, to=sid)
                 await self.sio.disconnect(sid)
 
     async def frozen(self, canvas_id: str, frozen: bool) -> None:
@@ -257,7 +266,10 @@ class Realtime:
             if not self.stroke_limit.consume(sid):
                 raise AppError("RATE_LIMITED")
             self.require_role(sid, canvas_id, "editor")
-            canvas = self.get_repo().get_canvas(canvas_id)
+            repo = self.get_repo()
+            canvas = repo.get_canvas(canvas_id)
+            from app.repo.canvases import now_ms
+            repo.check_draft_editable(canvas_id, now_ms(), self.config.limits["places"])
             bounds = (canvas["bounds_w"], canvas["bounds_h"])
             stroke = StrokeIn.model_validate(
                 data,
@@ -303,6 +315,8 @@ class Realtime:
             raise AppError("FORBIDDEN_ROLE")
         if not self.stroke_limit.consume(sid):
             raise AppError("RATE_LIMITED")
+        from app.repo.canvases import now_ms
+        self.get_repo().check_draft_editable(canvas_id, now_ms(), self.config.limits["places"])
         async with self.write_lock:
             changes, skipped = self.get_repo().edit_strokes(
                 edit, session_id, lambda seq: self.stroke_locked(canvas_id, seq)
