@@ -43,7 +43,7 @@ export class WorldSync {
     });
     for (const name of ['alive:goo', 'alive:progress', 'alive:parts', 'alive:choose', 'alive:failed', 'world:event',
       'world:snapshot', 'world:delta', 'control:granted', 'control:revoked', 'canvas:frozen',
-      'canvas:kicked', 'canvas:role', 'cursor:move', 'cursor:leave']) {
+      'canvas:kicked', 'canvas:replaced', 'canvas:role', 'cursor:move', 'cursor:leave']) {
       this.socket.on(name, data => { if (!this.stopped) this.onEvent(name, data); });
     }
   }

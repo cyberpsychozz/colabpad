@@ -28,7 +28,9 @@ class Retention:
     async def run_once(self) -> dict[str, Any]:
         # SQL stays on the loop (one shared connection); only file removal goes to a thread.
         repo, now = self.get_repo(), int(self.clock() * 1000)
+        daily_days = self.days.get("daily_backup", 2)
         counts = repo.purge_old_rows(now, self.days)
+        counts["daily_backups"] = repo.ensure_daily_backups(now, daily_days * DAY_S * 1000)
         expired = repo.expired_sprites(now, self.days["sprite_after_death"])
         for sprite in expired:
             repo.forget_sprite_files(sprite["id"])
@@ -44,13 +46,24 @@ class Retention:
                 shutil.rmtree(folder, ignore_errors=True)
 
     async def run(self) -> None:
+        last_purge = 0.0
         while True:
             try:
-                counts = await self.run_once()
-                logger.warning("Retention pass done: %s", counts)
+                now_s = self.clock()
+                if now_s - last_purge >= DAY_S:
+                    counts = await self.run_once()
+                    last_purge = now_s
+                    logger.warning("Retention pass done: %s", counts)
+                else:
+                    daily_days = self.days.get("daily_backup", 2)
+                    created = self.get_repo().ensure_daily_backups(
+                        int(now_s * 1000), daily_days * DAY_S * 1000
+                    )
+                    if created:
+                        logger.warning("Auto-backups created: %d", created)
             except Exception:
                 logger.exception("Retention pass failed")
-            await asyncio.sleep(DAY_S)
+            await asyncio.sleep(600)
 
     def start(self) -> None:
         self.task = asyncio.create_task(self.run())
