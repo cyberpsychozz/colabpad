@@ -1,9 +1,10 @@
 import { expect, test } from '@playwright/test';
+import { enterWorld } from './sign-in.js';
 
 async function open(browser, locale, [x, y], zoom = 1) {
   const context = await browser.newContext({ locale });
   const page = await context.newPage();
-  await page.goto(`/w#x=${x}&y=${y}&z=${zoom}`);
+  await enterWorld(page, `/w#x=${x}&y=${y}&z=${zoom}`);
   await expect(page.getByText(/^(Connected|На связи)$/)).toBeVisible();
   const canvas = page.locator('.world-canvas');
   const box = await canvas.boundingBox();

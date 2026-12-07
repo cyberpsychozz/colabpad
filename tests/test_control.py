@@ -4,6 +4,8 @@ from unittest.mock import AsyncMock
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests.accounts import browser, sign_in
+
 
 def setup(application: FastAPI) -> tuple[Any, Any, Any, dict[str, float]]:
     """A car, a remote bound to it, an apple and a cow, all live in chunk (0,0)."""
@@ -11,6 +13,10 @@ def setup(application: FastAPI) -> tuple[Any, Any, Any, dict[str, float]]:
     realtime.sio.emit = AsyncMock()
     realtime.sio.enter_room = AsyncMock()
     realtime.sio.leave_room = AsyncMock()
+    for sid in ("a", "b"):
+        viewer = browser(application)
+        sign_in(application, viewer)
+        realtime.sessions[sid] = repo.cookie_session(viewer.cookies["cp_session"])["id"]
     now = {"t": 1000.0}
     realtime.control.clock = lambda: now["t"]
     repo.insert_sprite("s", None, "s/cutout.png", "s/sheet.png", {})

@@ -177,6 +177,35 @@ class RoleIn(WireModel):
     role: MemberRole
 
 
+PlaceCategory = Literal["other", "race", "park", "battle", "art", "puzzle"]
+PLACE_ID = r"^[A-Za-z0-9_-]{10}$"
+
+
+def check_place_id(place_id: str) -> str:
+    if not re.fullmatch(PLACE_ID, place_id):
+        raise AppError("VALIDATION_FAILED", "placeId")
+    return place_id
+
+
+class PlaceIn(WireModel):
+    canvas_id: str = Field(pattern=CANVAS_ID)
+    title: str = Field(min_length=1, max_length=60)
+    category: PlaceCategory = "other"
+
+
+class ReportIn(WireModel):
+    reason: str = Field(min_length=3, max_length=200)
+
+
+class ModerationIn(WireModel):
+    status: Literal["approved", "rejected"]
+    note: str = Field("", max_length=200)
+
+
+class PlayIn(WireModel):
+    confirm_replace: bool = False
+
+
 class CheckoutIn(WireModel):
     plan: Literal["plus_month", "plus_year"]
 
@@ -241,6 +270,8 @@ class CanvasOut(WireModel):
     title: str | None
     role: str
     owner: bool = False
+    place_world: bool = False
+    place_origin: Literal["draft", "cloned"] | None = None
     frozen: bool
     bounds: BoundsOut
     spawn: SpawnOut

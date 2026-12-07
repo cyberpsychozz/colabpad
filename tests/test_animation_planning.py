@@ -183,15 +183,18 @@ def test_valid_geometry_after_bad_first_response_spawns_with_one_user_request(ma
     invalid['parts'][0]['box'] = [.6, .25, .5, .5]
 
     def handler(request, body, n):
-        if body['response_format']['json_schema']['name'] == 'motion_v1':
+        name = body['response_format']['json_schema']['name']
+        if name == 'moderation_verdict':
+            return reply({'unsafe': False})
+        if name == 'motion_v1':
             return reply(movement)
-        return reply(invalid if n == 1 else drawing)
+        return reply(invalid if n == 2 else drawing)
 
     vlm, spent, models = adapter(handler)
     world, client = make(vlm)
     world.draw()
     assert submit(client)['status'] == 'spawned'
-    assert len(models) == 3 and next(iter(spent.values())) == 6000
+    assert len(models) == 4 and next(iter(spent.values())) == 8000
     assert 'alive:failed' not in world.names()
     assert client.get('/api/me').json()['quota']['used'] == 1
     assert not world.app.state.alive.locks.owner
@@ -200,11 +203,11 @@ def test_valid_geometry_after_bad_first_response_spawns_with_one_user_request(ma
 def test_exhausted_geometry_retries_leave_strokes_and_refund(make, caplog):
     invalid = anatomy()
     invalid['parts'][0]['box'] = [.6, .25, .5, .5]
-    vlm, spent, models = adapter(lambda request, body, n: reply(invalid))
+    vlm, spent, models = adapter(lambda request, body, n: reply({'unsafe': False} if n == 1 else invalid))
     world, client = make(vlm)
     seqs = world.draw()
     assert submit(client)['error'] == 'ANIMATION_INVALID'
-    assert len(models) == 3 and next(iter(spent.values())) == 6000
+    assert len(models) == 4 and next(iter(spent.values())) == 8000
     assert 'alive:parts' not in world.names()
     assert 'stage=parts' in caplog.text and 'part=right_arm' in caplog.text
     assert 'box.right' in caplog.text
@@ -312,7 +315,10 @@ def test_primary_parts_timeout_then_motion_400_can_complete_on_fallback(make):
     drawing, movement = split_performance(performance())
 
     def handler(request, body, n):
-        parts = body['response_format']['json_schema']['name'] == 'drawing_parts_v2'
+        operation = body['response_format']['json_schema']['name']
+        if operation == 'moderation_verdict':
+            return reply({'unsafe': False})
+        parts = operation == 'drawing_parts_v2'
         if body['model'].startswith('google/'):
             if parts:
                 raise httpx.ReadTimeout('slow primary', request=request)
@@ -323,7 +329,7 @@ def test_primary_parts_timeout_then_motion_400_can_complete_on_fallback(make):
     world, client = make(vlm)
     world.draw()
     assert submit(client)['status'] == 'spawned'
-    assert models == ['google/gemini-3.8-flash', 'qwen/qwen3-vl-235b-a22b-instruct'] * 2
+    assert models == ['google/gemini-3.8-flash'] + ['google/gemini-3.8-flash', 'qwen/qwen3-vl-235b-a22b-instruct'] * 2
     assert client.get('/api/me').json()['quota']['used'] == 1
     assert not world.app.state.alive.locks.owner
 

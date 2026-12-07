@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.realtime.rooms import Rooms
+from tests.accounts import sign_in
 from tests.conftest import payload, private_canvas
 
 
@@ -38,6 +39,8 @@ def test_rooms_track_subscribers_per_chunk() -> None:
 
 def test_viewport_strokes_limits_and_errors(client: TestClient, application: FastAPI) -> None:
     realtime = application.state.realtime
+    sign_in(application, client)
+    realtime.sessions["a"] = application.state.repo.cookie_session(client.cookies["cp_session"])["id"]
     realtime.sio.emit = AsyncMock()
     realtime.sio.enter_room = AsyncMock()
     realtime.sio.leave_room = AsyncMock()
@@ -74,11 +77,12 @@ def test_viewport_strokes_limits_and_errors(client: TestClient, application: Fas
         assert (await realtime.add("a", stroke)) == saved
         assert (await realtime.add("a", stroke)) == saved
         emitted = [call.args[0] for call in realtime.sio.emit.call_args_list]
-        # Each newly watched chunk gets a world:snapshot; the stroke goes out once.
-        assert emitted == ["world:snapshot", "world:snapshot", "stroke:new"]
+        # Each newly watched chunk gets a world:snapshot; the stroke goes out once, and the
+        # author's other sockets are told it is theirs.
+        assert emitted == ["world:snapshot", "world:snapshot", "stroke:new", "stroke:owned"]
         snapshot = realtime.sio.emit.call_args_list[0]
         assert snapshot.args[1] == {"cx": 2, "cy": 4, "entities": []} and snapshot.kwargs == {"to": "a"}
-        sent = realtime.sio.emit.call_args
+        sent = realtime.sio.emit.call_args_list[2]
         assert sent.kwargs == {"room": "world:2:4", "skip_sid": "a"}
         for _ in range(30):
             reply = await realtime.add("a", stroke)
@@ -97,6 +101,7 @@ def test_real_socketio_protocol_and_payload_limit(
     client: TestClient, application: FastAPI
 ) -> None:
     canvas = private_canvas(application.state.repo)
+    sign_in(application, client)
     with client.websocket_connect(
         "/socket.io/?EIO=4&transport=websocket", headers={"Upgrade": "websocket"}
     ) as ws:

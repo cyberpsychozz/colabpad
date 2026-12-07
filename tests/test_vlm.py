@@ -82,12 +82,14 @@ def test_schema_accepts_the_contract_and_rejects_nonsense() -> None:
         {**COW, "confidence": 1.5},
         {**COW, "label": {"ru": "корова"}},
         {**COW, "facing": "up"},
+        {**COW, "unsafe": "false"},
+        {key: value for key, value in COW.items() if key != "unsafe"},
         {**COW, "parts": {"legs": [[0.1, 0.2, 0.3]]}},
     ]:
         with pytest.raises(ValueError):
             VlmResult.model_validate(bad)
     version, prompt = load_prompt(ROOT / "prompts" / "classify.md")
-    assert version == "2" and "FUNCTION" in prompt and "version:" not in prompt
+    assert version == "3" and "FUNCTION" in prompt and "version:" not in prompt
 
 
 def test_request_shape_and_cost_tracking() -> None:
@@ -107,7 +109,8 @@ def test_request_shape_and_cost_tracking() -> None:
     image = seen["messages"][1]["content"][0]["image_url"]["url"]
     assert image == "data:image/png;base64,cG5nLWJ5dGVz"
     assert spent == {"vlm_microusd:2026-11-16": 3100}
-    assert vlm.prompt_version == "2"
+    assert vlm.prompt_version == "3"
+    assert "antisemitism" in seen["messages"][0]["content"]
 
 
 def test_bad_json_is_retried_then_the_fallback_model_answers() -> None:
@@ -207,3 +210,24 @@ def test_postprocess_rejects_unsafe_and_multiple() -> None:
         with pytest.raises(AppError) as error:
             classify(changes)
         assert error.value.code == code
+
+
+@pytest.mark.parametrize("operation", ["classify", "parts"])
+def test_truncated_reply_is_logged_as_truncation_not_invalid_json(operation, caplog) -> None:
+    # Locally the log showed "invalid JSON at line 3, column 3": the reply stopped
+    # after its first property because the output-token limit was reached.
+    def handler(request, body, n):
+        response = reply('{\n  "type": "person",\n  ')
+        data = json.loads(response.content)
+        data["choices"][0]["finish_reason"] = "length"
+        data["usage"].update(completion_tokens=700, completion_tokens_details={"reasoning_tokens": 690})
+        return httpx.Response(200, json=data)
+
+    vlm, _, models = adapter(handler)
+    call = vlm.classify(b"png") if operation == "classify" else vlm.identify_parts(b"png")
+    with pytest.raises(VlmError) as raised, caplog.at_level("WARNING"):
+        asyncio.run(call)
+    assert "truncated at the output-token limit" in raised.value.reason
+    assert "reasoning 690 of 700" in raised.value.reason
+    assert "invalid JSON" not in caplog.text
+    assert len(models) == 1 + CONFIG["retries"] + 1

@@ -15,6 +15,33 @@ from app.repo.canvases import now_ms
 class UserRepo:
     db: sqlite3.Connection
 
+    def world_ban_until(self, user_id: str | None, now: int) -> int | None:
+        if user_id is None:
+            return None
+        row = self.db.execute(
+            "SELECT banned_until FROM world_moderation WHERE user_id=? AND banned_until>?",
+            (user_id, now),
+        ).fetchone()
+        return row[0] if row else None
+
+    def add_world_strike(
+        self, user_id: str, now: int, strike_limit: int, ban_ms: int
+    ) -> int | None:
+        """Record a strike in the caller's job-failure transaction."""
+        assert self.db.in_transaction
+        row = self.db.execute(
+            "SELECT strike_count FROM world_moderation WHERE user_id=?", (user_id,)
+        ).fetchone()
+        count = (row[0] if row else 0) + 1
+        until = now + ban_ms if count >= strike_limit else None
+        self.db.execute(
+            "INSERT INTO world_moderation(user_id,strike_count,banned_until) VALUES(?,?,?)"
+            " ON CONFLICT(user_id) DO UPDATE SET strike_count=excluded.strike_count,"
+            " banned_until=excluded.banned_until",
+            (user_id, 0 if until is not None else count, until),
+        )
+        return until
+
     def create_session(self, locale: str | None = None) -> dict[str, Any]:
         session_id = secrets.token_urlsafe(24)
         self.db.execute(

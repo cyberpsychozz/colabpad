@@ -2,8 +2,7 @@
 // Each test works in its own part of the shared world (the camera is set by the URL).
 import { expect, test } from '@playwright/test';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { enterWorld, signIn } from './sign-in.js';
 import { ROBOKASSA, SELLER } from '../playwright.config.js';
 
 const ALIVE = /^(ALIVE|ОЖИВИ)$/;
@@ -23,7 +22,7 @@ async function client(browser, locale, place) {
     const text = String(frame.payload);
     if (text.startsWith('42[')) events.push({ at: Date.now(), event: JSON.parse(text.slice(2)) });
   }));
-  await page.goto(`/w#x=${place.x}&y=${place.y}&z=1`);
+  await enterWorld(page, `/w#x=${place.x}&y=${place.y}&z=1`);
   await expect(page.getByRole('button', { name: TOOL.draw })).toBeVisible();
   await expect(page.getByText(/^(Connected|На связи)$/)).toBeVisible();
   const box = await page.locator('canvas').boundingBox();
@@ -199,20 +198,20 @@ test('undoing ink that has come alive tells the player why nothing changed, in b
   await a.context.close(); await b.context.close();
 });
 
-test('the third ALIVE of the day says ✨ ran out, with the sign-in hint and a Russian plural', async ({ browser }) => {
-  // The e2e config allows an anonymous visitor 2 a day (20 once signed in).
+test('the fourth ALIVE says the free daily quota ran out and offers the Plus quota', async ({ browser }) => {
+  // The e2e config gives each free account three revivals per day.
   const place = { x: 4608, y: 2560 };
   const b = await client(browser, 'ru-RU', place);
-  for (const [n, x] of [[1, 4508], [2, 4608]]) {
+  for (const [n, x] of [[1, 4448], [2, 4568], [3, 4688]]) {
     await draw(b, [ring(x, 2560, 25, 25)]);
     const { response } = await bringToLife(b, ring(x, 2560, 45, 45), /Живая каракуля/);
     expect(response.status(), `ALIVE ${n}`).toBe(202);
   }
-  await draw(b, [ring(4708, 2560, 25, 25)]);
-  const { response } = await bringToLife(b, ring(4708, 2560, 45, 45), /Живая каракуля/);
+  await draw(b, [ring(4808, 2560, 25, 25)]);
+  const { response } = await bringToLife(b, ring(4808, 2560, 45, 45), /Живая каракуля/);
   expect(response.status()).toBe(429);
-  await expect(b.page.locator('.alive-error')).toHaveText('✨ на сегодня закончились. Войди — и получишь ещё 18 оживлений');
-  await expect(b.page.getByText('Осталось ✨ сегодня: 0 из 2')).toBeVisible();
+  await expect(b.page.locator('.alive-error')).toHaveText('✨ на сегодня закончились. «Плюс»: 50 оживлений в день');
+  await expect(b.page.getByText('Осталось ✨ сегодня: 0 из 3')).toBeVisible();
   await b.context.close();
 });
 
@@ -236,6 +235,7 @@ test('a bomb counts down, explodes and destroys the strokes around it (as fates)
 
 test('switching RU ↔ EN changes every visible string, the page language and the title', async ({ browser }) => {
   const c = await client(browser, 'en-US', { x: 11000, y: 3000 });
+  const email = await c.page.locator('.account-button').textContent();
   // Every visible string and every accessible name (the canvas itself holds no text).
   const chrome = () => c.page.evaluate(() => document.body.innerText + ' ' +
     [...document.querySelectorAll('[aria-label]')].map(x => x.getAttribute('aria-label')).join(' '));
@@ -245,8 +245,8 @@ test('switching RU ↔ EN changes every visible string, the page language and th
   await expect(c.page.locator('html')).toHaveAttribute('lang', 'ru');
   expect(await c.page.title()).not.toBe(enTitle);
   const ru = await chrome();
-  // Only the brand, the language switch and colour codes stay Latin.
-  expect(ru.replace(/collab|pad|CollabPad|RU|EN|#[0-9A-F]{6}/g, '')).not.toMatch(/[a-z]{2,}/i);
+  // The account e-mail, brand, language switch and colour codes stay Latin.
+  expect(ru.replace(email, '').replace(/collab|pad|CollabPad|RU|EN|#[0-9A-F]{6}/g, '')).not.toMatch(/[a-z]{2,}/i);
   await c.context.close();
 });
 
@@ -276,7 +276,7 @@ async function adClient(browser, ads, viewport = { width: 1440, height: 900 }) {
     const me = await (await route.fetch()).json();
     await route.fulfill({ json: { ...me, ads, adBlocks: { side: AD_BLOCK, bottom: AD_BLOCK } } });
   });
-  await page.goto('/w#x=13000&y=3000&z=1');
+  await enterWorld(page, '/w#x=13000&y=3000&z=1');
   await expect(page.getByRole('button', { name: TOOL.draw })).toBeVisible();
   return { page, context };
 }
@@ -326,23 +326,6 @@ test('a free viewer gets four fixed banners around the canvas, and a banner arri
 // way to Robokassa's page, and the test posts the signed ResultURL notice Robokassa would send.
 const md5 = text => createHash('md5').update(text).digest('hex');
 const PAY_PAGE = 'https://auth.robokassa.ru/Merchant/Index.aspx';
-
-async function signIn(page, email) {
-  await page.locator('#account-email').fill(email);
-  await page.locator('#account-consent').check();
-  await page.locator('form button[type=submit]').click();
-  await expect(page.locator('#account-code')).toBeVisible();
-  // No SMTP in the e2e server: the letter is in the server's log.
-  const log = join(process.env.E2E_DIR, 'server.log');
-  let code;
-  await expect.poll(() => {
-    const text = readFileSync(log, 'utf8');
-    const letter = text.slice(text.lastIndexOf(`Mail to ${email}`));
-    code = letter.startsWith('Mail to') ? letter.match(/\b(\d{6})\b/)?.[1] : undefined;
-    return code;
-  }).toBeTruthy();
-  await Promise.all([page.waitForEvent('load'), page.locator('#account-code').fill(code)]);
-}
 
 test('buying Plus sends a signed test-mode Robokassa link; its ResultURL notice makes Plus active and reports the sale to Umami once, in rubles in both languages', async ({ browser, request }) => {
   // A buys a month in English, B a year in Russian. Prices are rubles in both.

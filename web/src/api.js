@@ -21,6 +21,7 @@ export const getChunk = (id, cx, cy, afterSeq = 0) => request(`/api/canvases/${e
 const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 export const getMe = () => request('/api/me');
 export const postAlive = (id, lasso, description = '') => request(`/api/canvases/${encodeURIComponent(id)}/alive`, json('POST', { lasso, description }));
+export const getAlive = id => request(`/api/alive/${encodeURIComponent(id)}`);
 export const postChoice = (jobId, type) => request(`/api/alive/${encodeURIComponent(jobId)}/choice`, json('POST', { type }));
 export const countMetric = key => request(`/api/metrics/${key}`, { method: 'POST' });
 export const putLocale = locale => request('/api/me/locale', json('PUT', { locale }));
@@ -41,3 +42,32 @@ export const deleteMember = (id, userId) => request(`${access(id)}/members/${enc
 export const postCheckout = plan => request('/api/billing/checkout', json('POST', { plan }));
 export const getPayment = invId => request(`/api/billing/payments/${encodeURIComponent(invId)}`);
 export const postCancel = () => request('/api/billing/cancel', { method: 'POST' });
+
+export const getPlaces = ({ q = '', category = '', sort = 'popular', limit = 24, offset = 0 } = {}) => {
+  const params = new URLSearchParams({ sort, limit: String(limit), offset: String(offset) });
+  if (q) params.set('q', q);
+  if (category) params.set('category', category);
+  return request(`/api/places?${params}`);
+};
+export const getMyPlaces = () => request('/api/places/mine');
+export const getMyPlaceWorlds = () => request('/api/places/worlds');
+export const postPlaceWorld = title => request('/api/places/worlds', json('POST', { title }));
+export const postActivatePlaceWorld = (id, confirmReplace = false) =>
+  request(`/api/places/worlds/${encodeURIComponent(id)}/activate`, json('POST', { confirmReplace }));
+export const postPlace = (canvasId, title, category) => request('/api/places', json('POST', { canvasId, title, category }));
+export const postPlaceLike = id => request(`/api/places/${encodeURIComponent(id)}/like`, { method: 'POST' });
+export const postPlaceReport = (id, reason) => request(`/api/places/${encodeURIComponent(id)}/report`, json('POST', { reason }));
+export const postPlacePlay = (id, confirmReplace = false) =>
+  request(`/api/places/${encodeURIComponent(id)}/play`, json('POST', { confirmReplace }));
+export const deletePlace = id => request(`/api/places/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+export const getModerationPlaces = (mode = 'pending') => request(`/api/moderation/places?mode=${encodeURIComponent(mode)}`);
+export const postModerationDecision = (id, status, note = '') =>
+  request(`/api/moderation/places/${encodeURIComponent(id)}/decision`, json('POST', { status, note }));
+export const postModerationPurge = id =>
+  request(`/api/moderation/places/${encodeURIComponent(id)}/purge`, { method: 'DELETE' });
+
+export const getBackups = id => request(`${access(id)}/backups`);
+export const postBackup = id => request(`${access(id)}/backups`, { method: 'POST' });
+export const deleteBackup = (id, backupId) => request(`${access(id)}/backups/${encodeURIComponent(backupId)}`, { method: 'DELETE' });
+export const postRestoreBackup = (id, backupId) => request(`${access(id)}/backups/${encodeURIComponent(backupId)}/restore`, { method: 'POST' });

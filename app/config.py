@@ -88,6 +88,10 @@ class Settings(BaseSettings):
     def sprites_dir(self) -> Path:
         return self.data_dir / "sprites"
 
+    @property
+    def places_dir(self) -> Path:
+        return self.data_dir / "places"
+
 
 class _Flag(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -105,6 +109,12 @@ class Flags(BaseModel):
     billing: _Billing
     vlm: _Flag
     sleep_catchup: bool
+
+
+class ModerationLimits(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    strike_limit: int = Field(3, strict=True, gt=0)
+    ban_days: int = Field(7, strict=True, gt=0)
 
 
 class _Seller(BaseModel):
@@ -145,13 +155,14 @@ class GameConfig:
             read("balance"),
         )
         self.limits, self.vlm, self.billing = read("limits"), read("vlm"), read("billing")
+        self.moderation = ModerationLimits.model_validate(self.limits.get("moderation", {}))
         legal = directory / "legal.yaml"
         self.legal = Legal.model_validate(read("legal")) if legal.is_file() else Legal()
         # Served as-is at /ads.txt (the IAB list of authorized ad sellers); optional.
         ads_txt = directory / "ads.txt"
         self.ads_txt = ads_txt.read_text("utf-8") if ads_txt.is_file() else None
         chunk = self.limits["world"]["chunk_size"]
-        for key in ("world", "private_world"):
+        for key in ("world", "private_world", "places"):
             for side in ("bounds_w", "bounds_h"):
                 value = self.limits[key][side]
                 if value <= 0 or value % chunk:

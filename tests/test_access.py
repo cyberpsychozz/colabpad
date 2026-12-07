@@ -40,6 +40,7 @@ def test_rest_role_matrix(application: FastAPI, client: TestClient) -> None:
     host, world = make_world(application, client)
     guest, stranger = browser(application), browser(application)
     friend = sign_in(application, guest, "friend@example.org")
+    sign_in(application, stranger)
 
     def can(who: TestClient) -> tuple[int, int, int]:
         return (who.get(f"/api/canvases/{world}").status_code,
@@ -100,10 +101,12 @@ def test_socket_role_matrix(application: FastAPI, client: TestClient) -> None:
     realtime.sio.enter_room = AsyncMock()
     realtime.sio.leave_room = AsyncMock()
     realtime.sio.disconnect = AsyncMock()
-    guest = browser(application)
+    guest, visitor = browser(application), browser(application)
     friend = sign_in(application, guest, "friend@example.org")
+    sign_in(application, visitor)
     realtime.sessions["guest"] = repo.cookie_session(guest.cookies["cp_session"])["id"]
     realtime.sessions["owner"] = repo.cookie_session(client.cookies["cp_session"])["id"]
+    realtime.sessions["visitor"] = repo.cookie_session(visitor.cookies["cp_session"])["id"]
     view = {"canvasId": world, "chunks": [[0, 0]]}
     interact = realtime.acked("entity:interact", realtime.control.interact)
     claim = realtime.acked("control:claim", realtime.control.claim)
@@ -125,9 +128,9 @@ def test_socket_role_matrix(application: FastAPI, client: TestClient) -> None:
         # NOT_FOUND / NOT_JOINED below mean "the role check passed".
         assert await allowed("owner") == ("ok", "NOT_FOUND", "NOT_FOUND", "ok")
         assert await allowed("guest") == ("FORBIDDEN_ROLE", "NOT_JOINED", "NOT_JOINED", "NOT_JOINED")
-        assert await allowed("anon") == ("FORBIDDEN_ROLE", "NOT_JOINED", "NOT_JOINED", "NOT_JOINED")
+        assert await allowed("anon") == ("UNAUTHENTICATED",) * 4
         repo.set_link_role(world, "viewer")
-        assert await allowed("anon") == ("ok", "FORBIDDEN_ROLE", "FORBIDDEN_ROLE", "FORBIDDEN_ROLE")
+        assert await allowed("visitor") == ("ok", "FORBIDDEN_ROLE", "FORBIDDEN_ROLE", "FORBIDDEN_ROLE")
         repo.set_member(world, friend["id"], "player", host["id"])
         assert await allowed("guest") == ("ok", "NOT_FOUND", "NOT_FOUND", "FORBIDDEN_ROLE")
         repo.update_member(world, friend["id"], "editor")
@@ -140,7 +143,7 @@ def test_socket_role_matrix(application: FastAPI, client: TestClient) -> None:
         repo.remove_member(world, friend["id"])
         await realtime.recheck(world)
         dropped = {call.args[0] for call in realtime.sio.disconnect.call_args_list}
-        assert dropped == {"guest", "anon"}
+        assert dropped == {"guest", "visitor"}
 
     asyncio.run(scenario())
 
@@ -229,7 +232,7 @@ def test_cursors_name_nobody_and_reach_only_the_same_private_world(application: 
     sign_in(application, guest, "ivan.petrov@example.org")
     client.post(f"/api/canvases/{world}/members", json={"email": "ivan.petrov@example.org", "role": "player"})
     client.put(f"/api/canvases/{world}/access", json={"linkRole": "viewer"})
-    watcher.get(f"/api/canvases/{world}")
+    sign_in(application, watcher)
     realtime = sockets(application, owner=client, guest=guest, watcher=watcher, other=watcher)
     for sid in ("owner", "guest", "watcher"):
         realtime.rooms.viewports[sid] = (world, frozenset())
@@ -287,4 +290,4 @@ def test_removing_a_member_keeps_what_the_link_gives(application: FastAPI, clien
     client.delete(f"/api/canvases/{world}/members/{friend['id']}")
     realtime.sio.emit.assert_any_await("canvas:kicked", {"canvasId": world}, to="guest")
     realtime.sio.disconnect.assert_awaited_once_with("guest")
-    assert stranger.get(f"/api/canvases/{world}").status_code == 403
+    assert stranger.get(f"/api/canvases/{world}").status_code == 401

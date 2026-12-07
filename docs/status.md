@@ -11,6 +11,11 @@ Test runs: [`reports/`](reports/).
 
 ## Not verified
 
+- Content moderation accuracy with the real provider (§4b), including short and
+  ambiguous drawings and RU/EN descriptions that mention prohibited subjects in
+  a neutral context. Tests use scripted verdicts. If the VLM is unavailable, the
+  ordinary manual chooser can animate an unverified drawing.
+
 - Real-provider text-directed animation quality (§4a). The implementation uses scripted
   provider responses in server and two-client browser tests; these do not establish
   semantic accuracy, part identification quality or generation latency with real models.
@@ -48,6 +53,19 @@ Test runs: [`reports/`](reports/).
   The shipped OpenRouter config now includes the required generation limits; offline HTTP
   regression tests cover both ALIVE paths and description rejection before provider calls.
   Implementation verification: [`reports/generated-animation.md`](reports/generated-animation.md).
+  2026-12-01: every stick figure failed. Production refused at the parts stage
+  (`unsupported/cannot_satisfy` → ANIMATION_UNSUPPORTED) because `parts.md` v4 told
+  the model to refuse when a limb box could not exclude body lines; v5 drops that rule
+  and names stick figures as supported. Locally the parts were accepted, but arm boxes
+  whose edge lay on the torso took fragments of it, and the right arm box took the
+  bottom of the head, so preparation failed with "head: joint does not touch the body"
+  (ANIMATION_INVALID). Parts that own a whole stroke now take no fragments. The recorded
+  case is a regression test. Real-provider refusal rate with v5 is still unmeasured.
+  Local logs also showed `classify ... invalid JSON at line 3, column 3`: replies cut
+  off after the first property, the shape of a reply truncated at `max_tokens` (700 for
+  classification), most likely by Gemini reasoning tokens. Truncated replies are now
+  logged as such with token counts; whether to raise the classification limit or
+  lower reasoning effort awaits those counts from a real run.
 
 - A real Robokassa test shop ([`billing.md`](billing.md)): the link, ResultURL and recurring requests are checked against
   Robokassa's docs only (pytest with a mocked transport, and a browser scenario that stops

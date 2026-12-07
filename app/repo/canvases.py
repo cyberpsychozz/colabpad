@@ -83,7 +83,9 @@ class CanvasRepo:
         return [
             dict(row)
             for row in self.db.execute(
-                "SELECT * FROM canvas WHERE owner_user_id=? AND deleted_at IS NULL ORDER BY created_at",
+                "SELECT * FROM canvas c WHERE c.owner_user_id=? AND c.deleted_at IS NULL"
+                " AND NOT EXISTS (SELECT 1 FROM place_world pw WHERE pw.canvas_id = c.id)"
+                " ORDER BY c.created_at",
                 (user_id,),
             )
         ]
@@ -93,7 +95,9 @@ class CanvasRepo:
             dict(row)
             for row in self.db.execute(
                 "SELECT c.*, m.role AS member_role FROM canvas c JOIN canvas_member m"
-                " ON m.canvas_id=c.id WHERE m.user_id=? AND c.deleted_at IS NULL ORDER BY m.created_at",
+                " ON m.canvas_id=c.id WHERE m.user_id=? AND c.deleted_at IS NULL"
+                " AND NOT EXISTS (SELECT 1 FROM place_world pw WHERE pw.canvas_id = c.id)"
+                " ORDER BY m.created_at",
                 (user_id,),
             )
         ]
@@ -105,13 +109,19 @@ class CanvasRepo:
 
     def delete_canvas(self, canvas_id: str) -> None:
         """Soft-delete a private canvas and revoke its members and link access."""
+        now = now_ms()
         self.db.execute("BEGIN IMMEDIATE")
         try:
             self.db.execute(
                 "UPDATE canvas SET deleted_at=?, link_role='none' WHERE id=? AND deleted_at IS NULL",
-                (now_ms(), canvas_id),
+                (now, canvas_id),
             )
             self.db.execute("DELETE FROM canvas_member WHERE canvas_id=?", (canvas_id,))
+            self.db.execute("DELETE FROM place_world WHERE canvas_id=?", (canvas_id,))
+            self.db.execute(
+                "UPDATE entity SET died_at=?, state='dead' WHERE canvas_id=? AND died_at IS NULL",
+                (now, canvas_id),
+            )
             self.db.execute("COMMIT")
         except BaseException:
             self.db.execute("ROLLBACK")

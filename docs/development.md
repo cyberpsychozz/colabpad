@@ -122,9 +122,9 @@ cd web && npm run dev
 Открой http://localhost:5173. Локальные origin перечислены в `.env.example`; если меняешь
 `PORT` или адрес Vite, поправь `CORS_ORIGINS`.
 
-Без ключа нейросети оживление работает через ручной выбор типа; без SMTP письма (коды входа,
-приглашения) пишутся в лог сервера; без тестовых паролей Robokassa оплата отвечает
-`PAYMENT_FAILED`.
+Для входа в любой мир нужен код из письма. Без SMTP коды и приглашения пишутся в лог
+сервера. Без ключа нейросети обычное оживление предлагает ручной выбор типа. Без
+тестовых паролей Robokassa оплата отвечает `PAYMENT_FAILED`.
 
 ## Проверки
 
@@ -153,10 +153,12 @@ Google Chrome; сам собирает фронтенд и поднимает с
 The optional description next to ALIVE invokes choreography v1 (spec §4a). It uses the
 same `VLM_API_KEY`, `VLM_PROXY_URL` and daily budget as classification;
 `config/vlm.yaml` sets generation output tokens and performance limits.
-`parts.md` v4 identifies geometry from the image alone; after preparing the actual
-layers/pivots, `generate.md` v3 composes motion from text and fixed geometry only.
+`moderation.md` v1 defines the shared policy. The description is screened first
+via a text-only verdict. `parts.md` v5 checks the image and identifies geometry from
+the image alone. After preparing the actual layers/pivots, `generate.md` v4 plans
+motion from the description and fixed geometry only.
 `motion_model` / `motion_fallback_model` optionally select a separate text LLM;
-otherwise the vision models are used. Both stages share one job deadline and budget.
+otherwise the vision models are used. All three stages share one job deadline and budget.
 Part identification uses `drawing_parts_v2` / `version:2` with explicit
 `kind:part|wheel`. Generated wheels use whole-stroke elliptical ownership so a body
 line crossing the bounding box is not cut into the rotating layer. Chunk fragments
@@ -178,7 +180,7 @@ model still checks track/key/repeat counts; Qwen and other providers receive the
 complete schema. The compact schema affects the provider's decoder only.
 The author sees a collapsible Drawing parts panel with boxes and pivot crosses;
 it persists through playback or a later failure until another ALIVE or page reload.
-`alive_job.vlm_result` records `identified`, `prepared`, `motion` and prompt versions
+`alive_job.vlm_result` records `descriptionUnsafe`, `identified`, `prepared`, `motion` and prompt versions
 for diagnostics. Strokes and consumed/fossil rows retain their existing semantics.
 The file must include the `generation` section (including `description_chars: 1000`);
 both ALIVE paths validate against it before calling the provider. After changing this
@@ -186,8 +188,7 @@ file in a local Docker setup, rebuild the app with `docker compose up --build -d
 the config is copied into the image, so a container restart alone does not refresh it.
 `generation.loop_pause_ms: 2000` holds the final pose for two seconds before the complete
 validated performance repeats from its fixed origin. This also applies to previously
-completed visual entities and requires no additional model calls. No new dependency
-or database migration is required. With no key, descriptions fail with a localized error;
+completed visual entities and requires no additional model calls. With no key, descriptions fail with a localized error;
 blank descriptions still offer the manual type grid.
 
 `tests/test_choreography.py`, `tests/test_generated_alive.py` and client tests cover the
@@ -198,6 +199,15 @@ is no production fake-provider setting. `web/e2e/generated.spec.js` exercises tw
 late join, reload, repeated performances with a two-second pause and editable failures in RU/EN. Set `E2E_CHROMIUM` to an
 existing Chromium executable if Google Chrome is unavailable. Real-provider quality is
 a separate budgeted check; the fake provider makes no network calls.
+
+### Strikes and bans
+
+Set `moderation.strike_limit` (default 3) and `moderation.ban_days` (default 7)
+in `config/limits.yaml`. The app reads these on startup. A new ban records a
+specific expiry timestamp. Schema migration 6 → 7 creates `world_moderation`
+on the first start. An unsafe drawing is removed from the canvas by recording
+`destroyed` fates. Refused descriptions and motion plans leave the drawing visible.
+The ordinary manual type grid still works when the model is unavailable.
 
 ### Diagnosing a failed animation
 

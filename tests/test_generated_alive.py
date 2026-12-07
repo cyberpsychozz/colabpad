@@ -63,7 +63,6 @@ def test_generated_job_stores_atlas_plan_origin_and_consumes_only_on_success(mak
             {**performance(), "status": "unsupported", "reason": "missing_parts"},
             "ANIMATION_MISSING_PARTS",
         ),
-        ({**performance(), "status": "unsafe"}, "UNSAFE_CONTENT"),
         ({**performance(), "status": "multiple"}, "SELECTION_MULTIPLE"),
     ],
 )
@@ -81,6 +80,48 @@ def test_generation_failures_leave_original_strokes_unlock_and_refund(
         1 if code == "UNSAFE_CONTENT" else 0
     )
     assert "alive:choose" not in world.names()
+
+
+def test_motion_can_refuse_after_a_safe_description_and_drawing(make):
+    drawing, motion = split_performance(performance())
+    vlm = FakeVlm(drawing, {**motion, "status": "unsafe"})
+    world, client = make(vlm)
+    seqs = world.draw()
+    assert submit(client)["error"] == "UNSAFE_CONTENT"
+    assert vlm.calls == 2 and "alive:parts" in world.names()
+    assert world.app.state.repo.static_seqs("world", seqs) == set(seqs)
+    assert world.app.state.repo.db.execute("SELECT strike_count FROM world_moderation").fetchone()[0] == 1
+    assert client.get("/api/me").json()["quota"]["used"] == 1
+
+
+@pytest.mark.parametrize("already_destroyed", [False, True])
+def test_unsafe_image_hides_only_selected_static_strokes(make, already_destroyed):
+    class RefusedImage(FakeVlm):
+        async def identify_parts(self, image_png):
+            if already_destroyed:
+                repo.insert_fates("world", seqs[:1], "destroyed")
+            return await super().identify_parts(image_png)
+
+    drawing, motion = split_performance(performance())
+    vlm = RefusedImage({**drawing, "status": "unsafe"}, motion)
+    world, client = make(vlm)
+    repo = world.app.state.repo
+    seqs = world.draw()
+    nearby = world.draw(offset=400)
+    original = repo.strokes_by_seq("world", seqs + nearby)
+
+    assert submit(client)["error"] == "UNSAFE_CONTENT"
+    assert vlm.calls == 1 and "alive:parts" not in world.names()
+    assert repo.count_living("world") == 0
+    assert repo.strokes_by_seq("world", seqs + nearby) == original
+    assert repo.static_seqs("world", seqs + nearby) == set(nearby)
+    assert repo.chunk_fates("world", 0, 0) == [
+        {"seq": seq, "fate": "destroyed", "entityId": None} for seq in seqs
+    ]
+    assert world.last("stroke:fate") == {
+        "seqs": seqs[1:] if already_destroyed else seqs, "fate": "destroyed", "entityId": None,
+    }
+    assert client.get("/api/me").json()["quota"]["used"] == 1
 
 
 def test_disabled_generation_does_not_offer_grid_but_blank_description_does(make):

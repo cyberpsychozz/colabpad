@@ -1,5 +1,5 @@
 // The ALIVE flow on the client: the button under the lasso, goo, chooser and grid.
-import { getMe, postAlive, postChoice } from '../api.js';
+import { getAlive, getMe, postAlive, postChoice } from '../api.js';
 import { has, t } from '../i18n/i18n.js';
 import { gooGeometry } from '../render/goo.js';
 import { element, toast } from './dom.js';
@@ -13,10 +13,10 @@ export const TYPES = ['creature', 'predator', 'aquatic', 'person', 'food', 'plan
 const ICONS = { creature: '🐄', predator: '🐺', aquatic: '🐟', person: '🧍', food: '🍎', plant: '🌳', water: '💧',
   house: '🏠', explosive: '💣', vehicle: '🚗', remote: '🎮', fire: '🔥', sky: '☁️', doodle: '⭐' };
 
-export function createAlive({ canvasId, panel, stage, camera, entities, onChange, getLasso, clearLasso, restoreLasso }) {
+export function createAlive({ canvasId, panel, stage, camera, entities, onChange, getLasso, clearLasso, restoreLasso, onAccessError }) {
   const goos = new Map();     // jobId -> goo being shown
   const mine = new Map();     // jobs this client started
-  let quota = null, busy = false, error = null, chooser = null;
+  let quota = null, busy = false, error = null, chooser = null, destroyed = false;
   const partsPreview = createPartsPreview(stage);
 
   const button = element('button', { class: 'button primary alive-go', type: 'button', 'data-i18n': 'alive.button', onclick: go });
@@ -44,14 +44,27 @@ export function createAlive({ canvasId, panel, stage, camera, entities, onChange
   async function go() {
     const lasso = getLasso();
     if (!lasso?.closed || busy) return;
+    const submittedDescription = description.value;
     partsPreview.clear();
     busy = true; error = null; refresh();
     try {
-      const reply = await postAlive(canvasId, lasso.points, description.value);
-      mine.set(reply.jobId, { lasso, description: description.value });
+      const reply = await postAlive(canvasId, lasso.points, submittedDescription);
+      if (destroyed) return;
+      mine.set(reply.jobId, { lasso, description: submittedDescription });
       quota = reply.quota;
       clearLasso();
+      // A quick refusal can arrive on the socket before the POST tells us the job id.
+      getAlive(reply.jobId).then(result => {
+        if (!mine.has(reply.jobId)) return;
+        if (result.status === 'failed') onEvent('alive:failed', { jobId: reply.jobId, code: result.error });
+        if (result.status === 'spawned') end(reply.jobId, 'pop', performance.now());
+      }).catch(() => {});
     } catch (failure) {
+      if (destroyed) return;
+      if (['WORLD_BANNED', 'UNAUTHENTICATED'].includes(failure.code)) {
+        onAccessError(failure.code, failure.details);
+        return;
+      }
       // The text stays under the lasso so the author can adjust the loop and retry.
       error = { code: failure.code, details: failure.details };
       if (failure.code === 'QUOTA_EXCEEDED') quota = { used: failure.details.used, limit: failure.details.limit };
@@ -82,7 +95,11 @@ export function createAlive({ canvasId, panel, stage, camera, entities, onChange
       const current = chooser;
       closeChooser();
       try { await postChoice(jobId, type); }
-      catch (failure) { if (current) toast(errorText(failure.code, failure.details)); }
+      catch (failure) {
+        if (destroyed) return;
+        if (['WORLD_BANNED', 'UNAUTHENTICATED'].includes(failure.code)) onAccessError(failure.code, failure.details);
+        else if (current) toast(errorText(failure.code, failure.details));
+      }
     };
     const chip = type => element('button', { class: 'chip', type: 'button', onclick: () => pick(type) },
       element('span', { 'aria-hidden': 'true' }, ICONS[type]), ' ', t(`type.${type}`));
@@ -125,7 +142,10 @@ export function createAlive({ canvasId, panel, stage, camera, entities, onChange
       const request = mine.get(data.jobId);
       const owned = !!request || chooser?.jobId === data.jobId;
       end(data.jobId, 'fizzle', now);
-      if (request) { restoreLasso?.(request.lasso); description.value = request.description; error = { code: data.code }; refresh(); }
+      if (request) {
+        if (['UNSAFE_CONTENT', 'CONTENT_FILTERED'].includes(data.code)) partsPreview.clear();
+        restoreLasso?.(request.lasso); description.value = request.description; error = { code: data.code }; refresh();
+      }
       else if (owned) toast(errorText(data.code));
     } else if (name === 'world:event' && data.type === 'spawn') {
       entities.put(data.entity, now);
@@ -140,6 +160,6 @@ export function createAlive({ canvasId, panel, stage, camera, entities, onChange
     clearError() { if (error) { error = null; refresh(); } },
     reposition() { chooser?.place(); },
     forget(jobId) { goos.delete(jobId); },
-    destroy() { closeChooser(); partsPreview.destroy(); },
+    destroy() { destroyed = true; mine.clear(); closeChooser(); partsPreview.destroy(); },
   };
 }

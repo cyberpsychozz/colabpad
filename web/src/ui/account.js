@@ -2,6 +2,7 @@
 import { ApiError, deleteWorld, getWorlds, leaveWorld, patchWorld, postLoginCode, postLogout, postVerifyCode, postWorld } from '../api.js';
 import { getLocale, t } from '../i18n/i18n.js';
 import { currentMe } from '../me.js';
+import { trashIcon } from './chrome.js';
 import { element, localize, modal } from './dom.js';
 import { errorText } from './errors.js';
 
@@ -108,27 +109,51 @@ function enterCode(body, address) {
   code.focus();
 }
 
+export function openPrivateWorlds() {
+  const me = currentMe();
+  if (!me.user) { openAccount(); return; }
+  const plus = me.plan === 'plus';
+  const worlds = element('div', { class: 'world-list' }, element('span', { class: 'spinner small' }));
+  const body = element('div', { class: 'account' },
+    element('h2', { 'data-i18n': 'account.worlds' }),
+    worlds);
+  const dialog = modal(t('account.worlds'), body);
+  localize(dialog);
+  fillWorlds(worlds, plus);
+}
+
 function signedIn(body, me) {
   const plus = me.plan === 'plus';
   const planText = plus
     ? t(me.subscription?.status === 'canceled' ? 'account.plusUntil' : 'account.plusRenews', { date: formatDate(me.subscription.periodEnd) })
-    : t('account.free');
-  const worlds = element('div', { class: 'world-list' }, element('span', { class: 'spinner small' }));
+    : t('account.freePerks');
+  const initial = (me.user.email || '?')[0].toUpperCase();
   body.replaceChildren(
-    element('h2', {}, me.user.email),
-    element('p', {}, planText, ' ', element('a', { class: 'text-link', href: '/plans', 'data-i18n': plus ? 'account.manage' : 'gate.plus' })),
-    element('h3', { 'data-i18n': 'account.worlds' }), worlds,
+    element('div', { class: 'account-profile' },
+      element('span', { class: 'account-avatar', 'aria-hidden': 'true' }, initial),
+      element('div', { class: 'account-identity' },
+        element('h2', {}, me.user.email),
+        element('span', { class: plus ? 'plus-pill' : 'place-cat', 'data-i18n': plus ? 'account.planPlus' : 'account.planFree' }))),
+    element('div', { class: `plan-banner${plus ? ' plus' : ''}` },
+      element('div', { class: 'plan-banner-head' },
+        element('strong', { 'data-i18n': 'account.planLabel' }),
+        element('span', { class: plus ? 'plus-pill' : 'place-cat', 'data-i18n': plus ? 'account.planPlus' : 'account.planFree' })),
+      element('p', {}, planText),
+      element('a', {
+        class: plus ? 'button' : 'button primary',
+        href: '/plans',
+        'data-i18n': plus ? 'account.managePlan' : 'gate.plus',
+      })),
     element('div', { class: 'dialog-actions' },
       element('button', { class: 'button', type: 'button', 'data-i18n': 'account.signOut', onclick: async () => {
         await postLogout().catch(() => {});
         location.reload();
       } })));
-  fillWorlds(worlds, plus);
 }
 
 async function fillWorlds(box, plus) {
   let list;
-  try { list = await getWorlds(); } catch (error) { box.replaceChildren(element('p', {}, errorText(error.code))); return; }
+  try { list = await getWorlds(); } catch (error) { box.replaceChildren(element('p', {}, errorText(error.code, error.details))); return; }
   const problem = element('p', { class: 'form-error', role: 'alert' });
   const run = async fn => {
     problem.textContent = '';
@@ -167,7 +192,7 @@ async function fillWorlds(box, plus) {
       element('button', { class: 'icon-button small', type: 'button', 'data-i18n-label': label, 'data-i18n-title': label, onclick }, glyph);
     rowEl.append(...(owned
       ? [button('account.rename', '✎', rename),
-         button('account.delete', '🗑', () => confirmRow(rowEl, world, 'account.deleteConfirm', 'account.deleteYes', () => deleteWorld(world.id)))]
+         button('account.delete', trashIcon(), () => confirmRow(rowEl, world, 'account.deleteConfirm', 'account.deleteYes', () => deleteWorld(world.id)))]
       : [button('account.leave', '↩', () => confirmRow(rowEl, world, 'account.leaveConfirm', 'account.leaveYes', async () => {
           await leaveWorld(world.id);
           if (location.pathname === `/p/${world.id}`) location.replace('/w');
@@ -184,12 +209,13 @@ async function fillWorlds(box, plus) {
     try { location.href = `/p/${(await postWorld(title.value.trim())).id}`; }
     catch (error) { problem.textContent = errorText(error.code, error.details); }
   } }, title, element('button', { class: 'button primary', type: 'submit', 'data-i18n': 'account.create' }));
-  const sharedWorldLink = location.pathname !== '/w'
-    ? [element('a', { class: 'world-link', href: '/w' }, element('span', { 'data-i18n': 'account.sharedWorld' }))]
-    : [];
-  box.replaceChildren(...sharedWorldLink, ...rows,
-    !rows.length ? element('p', { class: 'small-note', 'data-i18n': plus ? 'account.noWorlds' : 'account.worldsNeedPlus' }) : '',
-    ...(plus && list.owned.length < list.max ? [create] : []),
-    problem);
+    const navLinks = [
+      ...(location.pathname !== '/w' ? [element('a', { class: 'world-link', href: '/w' }, element('span', { 'data-i18n': 'account.sharedWorld' }))] : []),
+      element('a', { class: 'world-link', href: '/places' }, element('span', { 'data-i18n': 'nav.places' })),
+    ];
+    box.replaceChildren(...navLinks, ...rows,
+      !rows.length ? element('p', { class: 'small-note', 'data-i18n': plus ? 'account.noWorlds' : 'account.worldsNeedPlus' }) : '',
+      ...(plus && list.owned.length < list.max ? [create] : []),
+      problem);
   localize(box);
 }

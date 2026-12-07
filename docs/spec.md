@@ -17,7 +17,7 @@ system **as it is built**. Code, config and tests cite it by section ("spec §5"
 
 ## 1. What it is
 
-The user draws, clicks **✨**, lassoes a drawing and presses **ОЖИВИ** (RU) / **ALIVE** (EN).
+The user signs in by e-mail, draws, clicks **✨**, lassoes a drawing and presses **ОЖИВИ** (RU) / **ALIVE** (EN).
 1. While the server works, the selected area is covered in animated **fairy goo** («волшебная слизь») that every viewer nearby sees.
 2. A VLM sorts the drawing into one of **13 object types**, or the fallback "living scribble", and marks body parts.
 3. The server builds a **procedural rig from the user's own lines** and bakes a sprite sheet.
@@ -62,7 +62,7 @@ web/src/
   camera, chunks (tile cache + subscribe), draw, socket, api, ads, analytics,
   render/ (strokes, entities, goo, vfx), ui/ (tools, alive, chooser, control, share, plans, gate), i18n/
 config/  archetypes labels balance limits vlm billing flags (.yaml), legal.yaml (git-ignored; template legal.example.yaml), ads.txt
-prompts/ classify.md, parts.md, generate.md
+prompts/ classify.md, parts.md, generate.md, moderation.md
 scripts/ loadtest.py, vlm_accuracy.py, drawings.py
 deploy/  host Nginx configs, certbot renew hook, backup.py
 ```
@@ -192,13 +192,13 @@ Fruit, wild fish and flames are not drawn by anyone: they use built-in sprites (
    - Clamp part boxes to 0–1 and drop any under 2% of the area.
    - Size class S/M/L from the bbox (< 96 / < 256 / ≥ 256 px).
    - `multiple=true` → `SELECTION_MULTIPLE`.
-   - `unsafe=true` → `UNSAFE_CONTENT`; the goo fizzles.
+   - `unsafe=true` → `UNSAFE_CONTENT`, one strike, and removal of the selected drawing (§4b). An explicit provider content filter → `CONTENT_FILTERED`. Both make the goo fizzle.
    - If `confidence < 0.6` → `alive:choose {top3, deadline}` to the author; option #1 is chosen automatically after 20 s.
    - If the VLM times out, is unavailable, is off (`vlm.enabled`) or is over budget → the manual type grid. **Never a dead end.**
 7. **Rig and bake** (§6), off the event loop.
 8. In one transaction: save the sprite, insert `stroke_fate(consumed, entity_id)` rows, and create the entity. Send `spawn` to the sim and broadcast `world:event {type:"spawn", jobId, entity}`; the goo pops.
 
-The job queue is an in-process `asyncio` queue with concurrency 4 and ≤ 100 queued; job state is persisted in `alive_job`. **Quotas:** spent only on success or `UNSAFE_CONTENT`; refunded on our own failures. Per day, Moscow time: anonymous 10, free account 20, Plus 50.
+The job queue is an in-process `asyncio` queue with concurrency 4 and ≤ 100 queued; job state is persisted in `alive_job`. **Quotas:** spent on success or `UNSAFE_CONTENT`. Per day, Moscow time, free accounts get 20 and Plus accounts get 50.
 
 ### VLM output schema
 ```json
@@ -217,10 +217,10 @@ The job queue is an in-process `asyncio` queue with concurrency 4 and ≤ 100 qu
   "parts": { "legs": [[x,y,w,h]], "wings": [], "wheels": [], "head": [x,y,w,h] | null, "tail": [x,y,w,h] | null }
 }
 ```
-`label` is given **in both languages**, nominative, lowercase. Part boxes are normalized 0–1, from joint to tip, not overlapping. The output is validated with a Pydantic model. The prompt (`prompts/classify.md`, in English, currently v2) has a version header, and the version is stored in `alive_job.vlm_result`. Prompt rules:
+`label` is given **in both languages**, nominative, lowercase. Part boxes are normalized 0–1, from joint to tip, not overlapping. The output is validated with a Pydantic model. The prompt (`prompts/classify.md`, in English, currently v3) has a version header, and the version is stored in `alive_job.vlm_result`. Prompt rules:
 - Pick the type by **function in the world**, not by drawing style.
 - Anything unrecognizable → `doodle`.
-- `unsafe` covers nudity, hate symbols and realistic violence against people.
+- `unsafe` is a required boolean and follows the shared moderation policy (§4b).
 - Drawings may contain handwriting in Russian or English; read it as a hint.
 
 Accuracy is measured with `scripts/vlm_accuracy.py` over 81 drawings (target ≥ 80% top-1); last run: [`reports/vlm-accuracy.md`](reports/vlm-accuracy.md).
@@ -234,23 +234,26 @@ performance for the selected drawing. Blank/whitespace descriptions use §4 unch
 The shipped `config/vlm.yaml` includes the required `generation` limits section;
 `generation.description_chars: 1000` is checked on both paths before provider calls.
 The field appears next to ALIVE. On a failure the author gets a localized explanation,
-the lasso and description return for editing, strokes remain static, selection locks
-release, and quota is refunded (except the existing unsafe-content charge).
+the lasso and description return for editing, and selection locks release.
+An unsafe image is removed from the canvas. A confirmed unsafe verdict spends one
+revival (§4b).
 There is no manual chooser or procedural-animation fallback for this operation.
 
-Generation uses two sequential schema-constrained OpenRouter operations:
-`Vlm.identify_parts(image_png)` receives only the padded raster (no action text),
-using `prompts/parts.md` v4. `Vlm.animate(prepared_drawing, description)` receives
-only text: the fixed prepared geometry and the requested action, using
-`prompts/generate.md` v3. The motion schema has no parts, boxes, pivots or labels;
-it cannot replace geometry. The compiler combines its tracks with the prepared
-parts. Both operations allow 8,192 output tokens and share the existing key,
-VLM-only proxy, daily budget and retry policy. Vision uses `primary_model` /
-`fallback_model`; text planning uses `motion_model` / `motion_fallback_model`,
+Generation uses three sequential schema-constrained OpenRouter operations. First,
+`Vlm.description_is_unsafe(description)` receives only the requested action and
+returns a required boolean. Then `Vlm.identify_parts(image_png)` receives only
+the padded raster (no action text), using `prompts/parts.md` v5.
+`Vlm.animate(prepared_drawing, description)` receives only text: the fixed prepared
+geometry and the requested action, using `prompts/generate.md` v4. The motion schema
+has no parts, boxes, pivots or labels; it cannot replace geometry.
+The compiler combines the motion tracks with the prepared parts. The text check
+allows 128 output tokens, and parts and motion each allow 8,192. All three share
+the key, VLM-only proxy, daily budget and retry policy. Vision uses `primary_model` /
+`fallback_model`. Text moderation and planning use `motion_model` / `motion_fallback_model`,
 defaulting to those vision models if omitted. The same multimodal model can serve
 as a text-only LLM here; choosing a different model is optional.
 
-Rasterization, both operations and all their attempts, atlas preparation and
+Rasterization, all three operations and all their attempts, atlas preparation and
 compilation share a separate generated-job deadline: `generation.hard_timeout_s: 90`.
 Each generation HTTP attempt uses `generation.request_timeout_s: 30`; each complete
 provider operation is additionally bounded by the remaining job time minus a 5 s
@@ -268,10 +271,12 @@ in a fresh copy of the wire schema. Nested limits such as 90 tracks × 256 keys
 make Gemini's constrained-decoding grammar too large. Object structure, required
 fields, enums and minimum key count remain in the wire schema. Every response is
 still validated against the full `Motion` model and canonical compiler limits;
-other providers retain the full wire schema. Vision and ordinary classification
-schemas are unchanged. The output-token allowance still bounds response size.
+other providers retain the full wire schema. The schema simplification applies only to motion. The output-token allowance still bounds response size.
 Generation failures use VLM_TIMEOUT / VLM_UNAVAILABLE; invalid plans or geometry
-use ANIMATION_INVALID. Structured unsupported results map to ANIMATION_OTHER_ACTORS,
+use ANIMATION_INVALID. A reply with `finish_reason:"length"` is a failed attempt
+logged as truncated at the output-token limit (with reasoning and completion token
+counts when reported), not parsed as JSON; it follows the same retry/fallback policy
+in every operation, classification included. Structured unsupported results map to ANIMATION_OTHER_ACTORS,
 ANIMATION_GAMEPLAY, ANIMATION_MISSING_PARTS or ANIMATION_UNSUPPORTED. Provider text
 is never shown as an error. Unsafe and multiple selection policies still apply.
 Successful drawings are stored as type `doodle` with mode `scripted_visual`.
@@ -294,7 +299,13 @@ invalid; boxes are not guessed or silently repaired. Errors name the part and fi
 assigned to actual stroke layers before motion planning.
 A single joint limb occupying at least 60% of
 a separate stroke's arc length keeps the short remaining attachment stub when the
-stroke has only one ownership transition. Open joint strokes offer their endpoints
+stroke has only one ownership transition. A non-wheel part that owns at least one
+whole stroke was drawn separately and takes no fragments of other strokes: its
+samples on mixed strokes return to the remaining owners (a stick figure's arm boxes
+whose edge lies on the torso leave the torso whole with the body). If one joint part
+then owns at least 60% of such a stroke's arc length, it takes the whole stroke
+regardless of the number of transitions (a head circle whose bottom an arm box
+grazed stays one head). Open joint strokes offer their endpoints
 near body ink (within the widest stroke width + 3% of raster long side + 2.5 raster
 px). A stroke whose endpoints are within three stroke widths is treated as closed:
 its nearest body-contact contour samples are candidates instead of its start/end.
@@ -416,6 +427,38 @@ preserves the total clock and fixed origin, including a saved inter-cycle pause.
 
 ---
 
+### 4b. Content moderation and account bans
+
+The shared policy in `prompts/moderation.md` covers nudity, sexual content, realistic
+graphic violence against people, racism, antisemitism, other hatred against protected
+groups and hate symbols. Nazi imagery is refused even in a historical drawing.
+Text is evaluated by meaning, so a neutral mention is allowed while a request to
+depict banned imagery is refused. The classifier checks the selected drawing and
+its handwriting. Text-directed animation screens the description before image
+analysis, then checks the image during parts identification. Motion may also refuse.
+
+A validated unsafe result fails the job with `UNSAFE_CONTENT`, spends one revival
+and gives the submitting account one strike. An unsafe verdict from the classifier
+or parts identification adds `destroyed` fates to the selected strokes that are
+still static. The server broadcasts `stroke:fate` to remove them from each viewer's
+canvas. Text and motion refusals leave the strokes visible.
+The fates, failure, quota and strike commit together once per job. A provider
+`content_filter` ends the job with `CONTENT_FILTERED` and the same user-facing
+message, with no quota charge or strike. Technical failures give no strike.
+With the ordinary VLM unavailable or disabled, the existing manual type grid
+remains available, so that fallback can animate an unverified drawing.
+
+Strikes persist in SQLite across sessions and restarts. `config/limits.yaml`
+sets `moderation.strike_limit` (3) and `moderation.ban_days` (7), in 24-hour days.
+Strikes accumulate until the threshold. On reaching it, the counter is reset and
+access to all worlds is blocked until the stored Unix-ms expiry. Unfinished
+jobs for that account are cancelled without extra charges. The server notifies
+and disconnects its sockets, including driving sessions. The author of the
+triggering job sees the refusal and the ban end time. The account can access
+worlds again at the expiration timestamp.
+
+---
+
 ## 5. Data model (SQLite)
 
 `app/schema.sql` is authoritative. Conventions:
@@ -424,13 +467,15 @@ preserves the total clock and fixed origin, including a saved inter-cycle pause.
 - JSON is stored as TEXT
 - every enum gets a CHECK constraint
 - `PRAGMA foreign_keys=ON`
-- A database from another schema version (`PRAGMA user_version`) is refused at startup with a clear error. The migrations (`app/db.py`) run in order on the first start: 2 → 3 (YooKassa → Robokassa): `payment` is renamed `payment_yookassa` and kept, `subscription.yk_payment_method_id` becomes an empty `parent_inv_id`; 3 → 4 adds the empty `canvas.deleted_at` (soft delete of private worlds). Everything else is untouched.
+- A database from another schema version (`PRAGMA user_version`) is refused at startup with a clear error. The migrations (`app/db.py`) run in order on the first start: 2 → 3 (YooKassa → Robokassa): `payment` is renamed `payment_yookassa` and kept, `subscription.yk_payment_method_id` becomes an empty `parent_inv_id`; 3 → 4 adds the empty `canvas.deleted_at` (soft delete of private worlds); 6 → 7 adds the empty `world_moderation` table (§4b). Everything else is untouched.
 - The additive `stroke_edit` and `stroke_visibility` tables are created on startup. The first stores one append-only receipt per editor, canvas and operation UUID. The second links a receipt to each affected stroke. The highest edit ID determines visibility unless the stroke has a simulation fate. Triggers forbid updating or deleting rows in both tables.
 - Migration 4 → 5 adds `stroke.kind` and defaults existing strokes to `ink`. Migration 5 → 6 adds the nullable `stroke.gesture_id`; older strokes have none and are edited one record at a time. `marks` stores independent segments or dots as point pairs. `fill` stores filled rectangles as top-left and bottom-right point pairs. Each record stays in one chunk and uses the same append-only rules.
 
 ```sql
 CREATE TABLE app_user (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, display_name TEXT,
   locale TEXT CHECK (locale IN ('ru','en')), created_at INTEGER NOT NULL);
+CREATE TABLE world_moderation (user_id TEXT PRIMARY KEY NOT NULL REFERENCES app_user(id),
+  strike_count INTEGER NOT NULL CHECK (strike_count >= 0), banned_until INTEGER);
 CREATE TABLE session (id TEXT PRIMARY KEY, user_id TEXT REFERENCES app_user(id), nickname TEXT,
   locale TEXT, created_at INTEGER NOT NULL, last_seen_at INTEGER);
 CREATE TABLE login_cookie (digest TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE REFERENCES session(id));
@@ -497,7 +542,7 @@ CREATE TABLE metric (key TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0);
 
 **Rules:**
 - Effective role = owner ? `editor` : `max(link_role, member.role)`. If the canvas is frozen, every role is downgraded to `viewer`.
-- The shared world (`kind=world`, created at startup if missing) gives `editor` to everyone.
+- The shared world (`kind=world`, created at startup if missing) gives `editor` to signed-in accounts with world access.
 - Deleting a private world sets `deleted_at`, sets `link_role` to `none` and removes its `canvas_member` rows in one transaction. Its strokes, fates and entities stay (they are never deleted), but a deleted world is gone everywhere else: 404 on every route, absent from the lists and the billing freeze pass, and dropped from the simulation (`op: drop`). There is no undelete.
 - Robokassa's ResultURL is idempotent via `payment.inv_id UNIQUE`: only a `pending` payment can settle.
 - Invoice numbers are ours: `max(last inv_id + 1, unix seconds)`, so they never repeat for the shop, even after a fresh database.
@@ -603,7 +648,7 @@ Walk cycles can be reviewed without spending money: `scripts/vlm_accuracy.py --f
 
 | Method & path | Who | Request → Response |
 |---|---|---|
-| GET `/api/me` | anyone | → `{user?, plan, ads, locale, quota:{used,limit}, subscription, adBlocks, legal:{seller:{name,inn}, email, phone}}` (`legal` is `config/legal.yaml`, §9b) |
+| GET `/api/me` | anyone | → `{user?, plan, ads, locale, quota:{used,limit}, worldBanUntil, subscription, adBlocks, legal:{seller:{name,inn}, email, phone}}` (`worldBanUntil` is Unix ms or `null`, `legal` is `config/legal.yaml`, §9b) |
 | PUT `/api/me/locale` | anyone | `{locale:"ru"\|"en"}` → 204 |
 | POST `/api/auth/code` | anyone | `{email}` → 204 (≤ 3 mails / 10 min / address; mail in the session locale) |
 | POST `/api/auth/verify` | the session that asked for the code | `{code}` → 204 + Set-Cookie (httpOnly, SameSite=Lax); links the anonymous session to the user |
@@ -612,8 +657,8 @@ Walk cycles can be reviewed without spending money: `scripts/vlm_accuracy.py --f
 | POST `/api/canvases` | Plus | `{title}` → 201 `{id, kind:"private"}` (≤ 5 worlds, else `WORLD_LIMIT`) |
 | GET `/api/canvases/{id}` | role ≥ viewer | → `{id, kind, title, role, owner, frozen, bounds, spawn:{x,y}, limits, palette}` |
 | GET `/api/canvases/{id}/chunks/{cx}/{cy}?afterSeq=` | role ≥ viewer | → `{strokes[], fates[], entities[], fossils[], lastSeq, tick}` |
-| POST `/api/canvases/{id}/alive` | editor | `{lasso:[[x,y],…]}` → 202 `{jobId, quota}` |
-| GET `/api/alive/{jobId}` | author | → `{status, type?, entityId?, error?}` |
+| POST `/api/canvases/{id}/alive` | editor | `{lasso:[[x,y],…], description?}` → 202 `{jobId, quota}` |
+| GET `/api/alive/{jobId}` | signed-in author session | → `{status, type?, entityId?, error?}`, including during a ban |
 | POST `/api/alive/{jobId}/choice` | author | `{type}` → 200 |
 | GET / PUT `/api/canvases/{id}/access` | owner | `{linkRole}` |
 | POST `/api/canvases/{id}/members` | owner | `{email, role}` → 201 (invite mail) |
@@ -621,7 +666,7 @@ Walk cycles can be reviewed without spending money: `scripts/vlm_accuracy.py --f
 | DELETE `/api/canvases/{id}` | owner, private world | → 204; open sockets get `canvas:kicked` (§5 rules) |
 | PATCH / DELETE `/api/canvases/{id}/members/{userId}` | owner | `{role}` / — ; open sockets are rechecked at once (`Realtime.recheck`) |
 | DELETE `/api/canvases/{id}/members/me` | a member (not the owner) | → 204; the member's open sockets get `canvas:kicked` |
-| GET `/api/me/events?since=` | anyone | events (since unix ms) whose actors include an entity the caller's session or account brought to life, or a child of one; 100 per page, `next` for paging |
+| GET `/api/me/events?since=` | account with world access | events (since unix ms) whose actors include an entity the caller's session or account brought to life, or a child of one; 100 per page, `next` for paging |
 | POST `/api/billing/checkout` | logged in | `{plan:"plus_month"\|"plus_year"}` → `{paymentUrl}` (a signed Robokassa link) |
 | GET / POST `/api/billing/result` | Robokassa | ResultURL (form fields `OutSum`, `InvId`, `SignatureValue`, `Shp_*`…) → `text/plain` `OK<InvId>`. **Trusted only if signed with password #2** + IP allowlist (`result_ips` in `config/billing.yaml`); bad signature → 400 |
 | GET `/api/billing/payments/{invId}` | the buyer | → `{invId, plan, amount, currency, status}` (`amount` in rubles; `status` `pending`\|`succeeded`\|`canceled`). Someone else's or an unknown invoice → 404 |
@@ -631,6 +676,8 @@ Walk cycles can be reviewed without spending money: `scripts/vlm_accuracy.py --f
 | GET `/ads.txt` | anyone | → `config/ads.txt` as `text/plain` (the IAB list of authorized ad sellers, §9b); 404 if the file is missing |
 
 ### Socket.io
+
+World endpoints under `/api/canvases`, world event history, job choices and Socket.IO all require a signed-in account with world access. The same guard applies to the shared world and private worlds. Socket.IO connection errors carry the standard error object in `data`.
 
 - `stroke:add`, `stroke:new` and chunk stroke records include a `kind` of `ink`, `marks` or `fill`. An omitted input kind defaults to `ink`.
 
@@ -651,6 +698,7 @@ Walk cycles can be reviewed without spending money: `scripts/vlm_accuracy.py --f
 | s→c | `alive:goo` / `alive:progress` / `alive:choose` / `alive:failed` | §4 | |
 | s→c | `alive:parts` | §4a, prepared image, parts and pivots | author session only |
 | s→c | `world:snapshot` / `world:delta` / `world:event` | §7 | |
+| s→c | `world:banned` | `{until, refused}` to every socket of the banned account before disconnect. `refused` is true in the triggering author session. | account only |
 | s→c | `control:granted` / `control:revoked` | `{vehicleId, until}` / `{reason}` | |
 | s→c | `canvas:frozen` | `{frozen}`; clients reload | |
 | s→c | `canvas:role` | `{role}` after an access change that leaves the socket some access; the client reloads if its role changed | |
@@ -674,15 +722,15 @@ Draggable types are `food`, `explosive`, `remote` and `doodle`. Roles are checke
 - **The client renders its own localized text from `code` + `details`.** `message` is only a fallback.
 
 Codes:
-- VALIDATION_FAILED 400, CODE_INVALID 400, CODE_EXPIRED 410, UNAUTHENTICATED 401, FORBIDDEN_ROLE 403, PAYMENT_REQUIRED 402
+- VALIDATION_FAILED 400, CODE_INVALID 400, CODE_EXPIRED 410, UNAUTHENTICATED 401, FORBIDDEN_ROLE 403, WORLD_BANNED 403, PAYMENT_REQUIRED 402
 - CANVAS_FROZEN 423, NOT_FOUND 404, QUOTA_EXCEEDED 429, RATE_LIMITED 429
 - SELECTION_EMPTY 422, SELECTION_TOO_LARGE 422, SELECTION_MULTIPLE 422, SELECTION_BUSY 409, STROKES_ALREADY_ALIVE 409
 - ANIMATION_INVALID / ANIMATION_OTHER_ACTORS / ANIMATION_GAMEPLAY / ANIMATION_MISSING_PARTS / ANIMATION_UNSUPPORTED 422
-- ENTITY_LIMIT 409, WORLD_LIMIT 409, UNSAFE_CONTENT 422, VLM_TIMEOUT / VLM_UNAVAILABLE (→ manual type grid, not shown as an error)
+- ENTITY_LIMIT 409, WORLD_LIMIT 409, UNSAFE_CONTENT 422, CONTENT_FILTERED 422, VLM_TIMEOUT 504, VLM_UNAVAILABLE 503 (see §4 for the ordinary manual grid)
 - CHOICE_EXPIRED 410, CONTROL_TAKEN 409, PAYMENT_FAILED 402, PAYLOAD_TOO_LARGE 413, INTERNAL 500
 - NOT_JOINED (socket only)
 
-`QUOTA_EXCEEDED`'s `details` add `more` (anonymous: what signing in adds) or `plusLimit` (free), for the plural hint.
+`WORLD_BANNED` includes the expiry timestamp in Unix ms as `details.until`. `QUOTA_EXCEEDED` on a free account adds `details.plusLimit` for the plural hint.
 
 `app/errors.py` is authoritative for codes and statuses.
 
@@ -690,7 +738,7 @@ Codes:
 
 ## 9. Ads, adblock gate, plans, auth, billing
 
-- **Show ads** when the viewer's plan is free (including anonymous) **and** `ads.enabled`. Ads depend on the **viewer's** plan, never the host's.
+- **Show ads** when the signed-in viewer's plan is free **and** `ads.enabled`. Ads depend on the **viewer's** plan, never the host's.
 - **Layout:** desktop (≥ 1100 px wide) gets a rail on either side of the canvas (240 px, 324 px from 1500 px), each with **two РСЯ slots stacked** — four in all, the side block (`ADS_BLOCK_SIDE`) shown four times with `pageNumber` 1–4 and its own container each. Narrow screens get one block (`ADS_BLOCK_BOTTOM`) in a 100 px strip at the bottom. The slots are sized by CSS alone and laid out before the world loads, so a banner arriving, failing or being oversized **never moves or resizes the canvas**. The choice of layout is made once when the world opens.
 - **Adblock detector (client, `web/src/ads.js`):**
   1. Create `window.yaContextCb`, then load the РСЯ loader with `onerror` (the loader is loaded only for viewers who get ads).
@@ -709,7 +757,7 @@ Codes:
 - **Auth:**
   - Sign-in by a 6-digit code sent by e-mail (`secrets.randbelow`), stored as SHA-256 of `session:code`, 15 min TTL, single use, 5 wrong guesses void it. A code works only in the browser session that asked for it; a new request replaces it.
   - The letter is text + HTML: a greeting, the code, what to do with it, what to do if you didn't ask. A named sender, `Date` and `Message-ID` headers. Without SMTP settings, mail is printed to the server log (`ConsoleMailer`).
-  - On login, the anonymous session is linked to the user; its strokes, entities and quota stay with it. The session cookie is rotated on sign-in and stored hashed (`login_cookie`).
+  - On login, the browser session is linked to the user. Data linked to sessions from before required sign-in stays associated. The session cookie is rotated on sign-in and stored hashed (`login_cookie`).
   - Only e-mail + locale are stored (the only personal data); a privacy notice and consent are shown at login, in both languages.
 
 ## 9b. Legal pages, seller details, ads.txt
@@ -788,7 +836,6 @@ forms in RU and one/other in EN; the table shows the RU one/few/many endings.
 | err.FORBIDDEN_ROLE | Оживлять могут только редакторы этого мира | Only editors of this world can bring drawings to life |
 | err.NOT_FOUND | Такого мира нет | This world doesn't exist |
 | err.QUOTA_EXCEEDED | ✨ на сегодня закончились. {hint} | You're out of ✨ for today. {hint} |
-| err.QUOTA_EXCEEDED.hint.anon (plural on {n}) | Войди — и получишь ещё {n} оживление / оживления / оживлений | Sign in to get {n} more |
 | err.QUOTA_EXCEEDED.hint.free (plural on {n}) | «Плюс»: {n} оживление / оживления / оживлений в день | Plus: {n} a day |
 | err.QUOTA_EXCEEDED.hint.plus | Возвращайся завтра | Come back tomorrow |
 | err.RATE_LIMITED | Подожди пару секунд | Wait a couple of seconds |
@@ -797,7 +844,7 @@ forms in RU and one/other in EN; the table shows the RU one/few/many endings.
 | err.SELECTION_MULTIPLE | Тут несколько рисунков — обведи один | There are several drawings here — loop just one |
 | err.SELECTION_BUSY | Этот рисунок уже оживляют | Someone is already bringing this to life |
 | err.ENTITY_LIMIT | Здесь слишком людно — попробуй рядом | It's too crowded here — try nearby |
-| err.UNSAFE_CONTENT | Это оживить нельзя | This can't be brought to life |
+| err.UNSAFE_CONTENT / err.CONTENT_FILTERED | Не могу это сгенерировать | I can’t generate this |
 | err.PAYMENT_FAILED | Оплата не прошла | Payment failed |
 | err.INTERNAL | Что-то сломалось, мы уже чиним | Something broke — we're on it |
 
@@ -835,7 +882,7 @@ forms in RU and one/other in EN; the table shows the RU one/few/many endings.
 
 ## 11. Out of scope and future work
 
-**Out of scope:** PvE/PvP/«театр» modes, timelapse/clip/PNG export, report/ban tools, ✨ packs, Telegram Mini App, multi-node scaling (one Uvicorn worker and one sim process are a hard limit), A* pathfinding, migrating old databases.
+**Out of scope:** PvE/PvP/«театр» modes, timelapse/clip/PNG export, player reports and manual ban tools, ✨ packs, Telegram Mini App, multi-node scaling (one Uvicorn worker and one sim process are a hard limit), A* pathfinding, migrating old databases.
 
 **Possible later, and what the design already allows for:**
 - **Custom objects from a text description** (paid): an LLM writes a component config in the `config/archetypes.yaml` format (§3).
@@ -846,10 +893,10 @@ forms in RU and one/other in EN; the table shows the RU one/few/many endings.
 ## 12. Acceptance scenarios (two browser clients; once in RU and once in EN)
 
 `web/e2e/scenarios.spec.js`, `web/e2e/generated.spec.js` and `web/e2e/private.spec.js` (`npm run e2e`) automate
-parts of 1, 5, 6, 8, 9, 14 and 17 (with a lower quota for 9), `web/e2e/private.spec.js` automates 18, and `web/e2e/scenarios.spec.js` with `web/e2e/drawing-tools.spec.js` automate 19 and 20. The rest are walked by hand or covered by unit tests. What was last walked,
+parts of 1, 5, 6, 8, 9, 14 and 17 (with a lower quota for 9), `web/e2e/private.spec.js` automates 18, `web/e2e/scenarios.spec.js` with `web/e2e/drawing-tools.spec.js` automate 19 and 20, and `web/e2e/generated.spec.js` automates 21. The rest are walked by hand or covered by unit tests. What was last walked,
 and what wasn't: [`reports/scenario-run.md`](reports/scenario-run.md) and [`status.md`](status.md).
 
-1. An anonymous user opens `/w` and lands near activity. They pan and zoom across a big world, draw a cow, a pond and an apple tree, and press **ОЖИВИ** (or **ALIVE** in EN) on each. Both clients see the goo and then the objects, with name tags in each client's own language.
+1. A user opens `/w`, signs in by e-mail, and lands near activity. They pan and zoom across a big world, draw a cow, a pond and an apple tree, and press **ОЖИВИ** (or **ALIVE** in EN) on each. Both clients see the goo and then the objects, with name tags in each client's own language.
 2. The cow grazes or eats apples and drinks from the pond. With no food it dies and becomes a grey fossil where it died. The stroke rows are untouched; only `stroke_fate` rows were added.
 3. A wolf hunts the cow; the cow flees; a drawn warrior attacks the wolf.
 4. Two fed cows have a calf (a smaller copy of the same drawing). Caps hold (30 min soak: `tests/test_sim_soak.py`).
@@ -857,10 +904,10 @@ and what wasn't: [`reports/scenario-run.md`](reports/scenario-run.md) and [`stat
 6. A car does nothing until a remote is drawn nearby. A player drives it with WASD or the joystick; the other client sees `control.taken`.
 7. A cloud rains: the puddle grows and a fire goes out.
 8. An ambiguous drawing → chooser. With the VLM down (fake adapter) → manual grid, and it still comes alive.
-9. The 11th ALIVE for an anonymous user that day → `QUOTA_EXCEEDED` with the sign-in hint, in the right language and with correct Russian plurals.
+9. The 21st ALIVE for a free account that day → `QUOTA_EXCEEDED` with the Plus quota hint, in the right language and with correct Russian plurals.
 10. Sign in with an e-mailed code → buy Plus in Robokassa test mode (rubles in both languages) → ads disappear → create a private world → share it with role Player to a free account. The guest can pet and drive but not draw or ALIVE, and still sees ads.
 11. Expire the host's subscription → the world freezes for everyone → pay → it unfreezes.
-12. With `ads.enabled` and an adblocker on as a free user → the gate; turn it off → retry → the canvas opens. An empty ad fill doesn't trigger the gate.
+12. With `ads.enabled` and an adblocker on as a signed-in free user → the gate; turn it off → retry → the canvas opens. An empty ad fill doesn't trigger the gate.
 13. Killing the sim process mid-game → it restarts and the world resumes (≤ 5 s lost).
 14. Switching RU ↔ EN changes every visible string. The missing-key test passes. The load test meets §7; `docker compose up --build` works from a clean clone; all tests are green.
 15. A free viewer on desktop sees four ad slots, two stacked on each side of the canvas; banners arriving late (even oversized ones) don't move the canvas. A Plus viewer sees no ad space; a narrow screen gets one fixed strip at the bottom.
@@ -872,7 +919,8 @@ and what wasn't: [`reports/scenario-run.md`](reports/scenario-run.md) and [`stat
     playback and fixed origin. Each performance holds its final pose for two seconds, then
     repeats from the fixed origin; clients remain synchronized across the boundary. Ordinary entities cannot
     interact with scripted visuals in either direction. Provider/validation/unsupported
-    failures leave strokes intact and return the lasso for editing. Blank descriptions
+    failures return the lasso for editing. Drawings classified as unsafe are removed
+    from the canvas (§4b). Blank descriptions
     continue through the ordinary ALIVE flow. See `web/e2e/generated.spec.js` and
     `tests/test_generated_alive.py` (fake providers, no real-provider quality claim).
 18. Private world lifecycle: a Plus host (EN) creates a world and invites a guest (RU) as
@@ -889,3 +937,10 @@ and what wasn't: [`reports/scenario-run.md`](reports/scenario-run.md) and [`stat
     Shift-constrained circle; both clients render the outlines, including the parts across a
     chunk border. The paint bucket stays inside a closed outline, and dashed and dotted lines
     keep their gaps after reload.
+21. Content moderation: a refused drawing and a refused description both show
+    «Не могу это сгенерировать» / “I can’t generate this”. A third strike blocks
+    world access and disconnects both signed-in sessions of the same account,
+    including one viewing a private world.
+    An unrelated viewer stays online. The refused drawing disappears for both
+    viewers and stays hidden after reload. The drawing used with a refused text
+    description stays visible. Signing out returns to the world sign-in screen.

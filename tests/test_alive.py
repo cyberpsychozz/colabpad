@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app.alive.vlm import FakeVlm, VlmError
 from app.config import Settings
 from app.main import create_app, create_asgi
+from tests.accounts import browser, sign_in
 from tests.conftest import stroke_in
 from tests.test_vlm import COW
 
@@ -59,11 +60,13 @@ class World:
 def make(tmp_path: Path) -> Iterator[Any]:
     clients: list[TestClient] = []
 
-    def build(vlm: Any = None, rig: Any = None) -> tuple[World, TestClient]:
+    def build(vlm: Any = None, rig: Any = None, *, signed_in: bool = True) -> tuple[World, TestClient]:
         world = World(tmp_path / str(len(clients)), vlm or FakeVlm(COW), rig)
         client = TestClient(create_asgi(world.app))
         client.__enter__()
         clients.append(client)
+        if signed_in:
+            sign_in(world.app, client)
         return world, client
 
     yield build
@@ -88,12 +91,12 @@ def wait(client: TestClient, job_id: str, *until: str) -> dict[str, Any]:
 def test_a_drawing_comes_alive(make: Any) -> None:
     world, client = make()
     seqs = world.draw()
-    assert client.get("/api/me").json()["quota"] == {"used": 0, "limit": 10}
+    assert client.get("/api/me").json()["quota"] == {"used": 0, "limit": 20}
     started = time.perf_counter()
     response = alive(client)
     assert response.status_code == 202
     body = response.json()
-    assert body["quota"] == {"used": 0, "limit": 10}
+    assert body["quota"] == {"used": 0, "limit": 20}
     # The goo was broadcast before the request returned, well inside 300 ms.
     assert time.perf_counter() - started < 0.3
     assert world.events[0] == (
@@ -128,7 +131,7 @@ def test_a_drawing_comes_alive(make: Any) -> None:
     assert [e["id"] for e in chunk["entities"]] == [entity["id"]]
     job = repo.get_job(body["jobId"])
     assert '"prompt": "fake"' in job["vlm_result"] and '"raster"' in job["timings"]
-    assert client.get("/api/me").json()["quota"] == {"used": 1, "limit": 10}
+    assert client.get("/api/me").json()["quota"] == {"used": 1, "limit": 20}
     # The same strokes cannot come alive twice, and the locks are free again.
     assert alive(client).json()["error"]["code"] == "STROKES_ALREADY_ALIVE"
     assert not world.app.state.alive.locks.owner and not world.app.state.alive.jobs
@@ -145,7 +148,8 @@ def test_low_confidence_asks_the_author(make: Any) -> None:
     assert name == "alive:choose" and rooms == [f"session:{session_id}"]
     assert ask["top3"] == ["creature", "predator", "doodle"] and ask["deadline"] > time.time() * 1000
     # Someone else cannot answer, and the answer must be a real type.
-    stranger = TestClient(create_asgi(world.app))
+    stranger = browser(world.app)
+    sign_in(world.app, stranger)
     assert stranger.post(f"/api/alive/{job_id}/choice", json={"type": "food"}).status_code == 404
     assert client.post(f"/api/alive/{job_id}/choice", json={"type": "unicorn"}).status_code == 400
     assert client.post(f"/api/alive/{job_id}/choice", json={"type": "predator"}).json() == {"ok": True}
@@ -222,10 +226,14 @@ def test_unsafe_spends_quota_and_multiple_does_not(make: Any) -> None:
     assert status["status"] == "failed" and status["error"] == "UNSAFE_CONTENT"
     assert world.events[-1][0] == "alive:failed" and world.events[-1][1]["code"] == "UNSAFE_CONTENT"
     assert client.get("/api/me").json()["quota"]["used"] == 1
-    # The goo fizzles and the strokes stay as they were.
-    assert world.app.state.repo.static_seqs("world", seqs) == set(seqs)
-    status = wait(client, alive(client).json()["jobId"])
+    assert world.last("stroke:fate") == {"seqs": seqs, "fate": "destroyed", "entityId": None}
+    assert world.app.state.repo.static_seqs("world", seqs) == set()
+    assert alive(client).json()["error"]["code"] == "SELECTION_EMPTY"
+    other = world.draw(offset=400)
+    shifted = [[x + 400, y] for x, y in LASSO]
+    status = wait(client, alive(client, shifted).json()["jobId"])
     assert status["error"] == "SELECTION_MULTIPLE"
+    assert world.app.state.repo.static_seqs("world", other) == set(other)
     assert client.get("/api/me").json()["quota"]["used"] == 1
 
 
@@ -258,7 +266,9 @@ def test_request_validation_busy_and_rate_limit(make: Any) -> None:
     first = alive(client).json()["jobId"]
     wait(client, first, "choose")
     # While the author is choosing, the same strokes are busy for everyone.
-    busy = alive(TestClient(create_asgi(world.app)))
+    other = browser(world.app)
+    sign_in(world.app, other)
+    busy = alive(other)
     assert busy.status_code == 409 and busy.json()["error"]["code"] == "SELECTION_BUSY"
     assert busy.json()["error"]["retryable"] is True
     client.post(f"/api/alive/{first}/choice", json={"type": "food"})
@@ -274,7 +284,7 @@ def test_request_validation_busy_and_rate_limit(make: Any) -> None:
 
 def test_daily_quota_and_moscow_midnight(make: Any) -> None:
     world, client = make()
-    world.limits["quota_per_day"]["anon"] = 2
+    world.limits["quota_per_day"]["free"] = 2
     service = world.app.state.alive
     now = {"t": 1_794_000_000.0}  # some instant; the day is computed in UTC+3
     service.clock = lambda: now["t"]
@@ -289,10 +299,11 @@ def test_daily_quota_and_moscow_midnight(make: Any) -> None:
     assert denied.status_code == 429
     assert denied.json()["error"] == {
         "code": "QUOTA_EXCEEDED", "message": "✨ на сегодня закончились", "field": None,
-        "retryable": False, "details": {"used": 2, "limit": 2, "plan": "anon", "more": 18},  # free (20) minus anon (2)
+        "retryable": False, "details": {"used": 2, "limit": 2, "plan": "free", "plusLimit": 50},
     }  # fmt: skip
-    # Another visitor has their own quota.
-    other = TestClient(create_asgi(world.app))
+    # Another account has its own quota.
+    other = browser(world.app)
+    sign_in(world.app, other)
     assert other.get("/api/me").json()["quota"] == {"used": 0, "limit": 2}
     # Step to the next Moscow midnight: the quota is back.
     while service.day() == day:
@@ -302,12 +313,13 @@ def test_daily_quota_and_moscow_midnight(make: Any) -> None:
 
 
 def test_me_and_session_cookie(make: Any) -> None:
-    world, client = make()
+    world, client = make(signed_in=False)
     first = client.get("/api/me", headers={"Accept-Language": "ru-RU"})
     cookie = first.headers["set-cookie"]
     assert "cp_session=" in cookie and "HttpOnly" in cookie and "SameSite=lax" in cookie
     assert first.json() == {
-        "user": None, "plan": "free", "ads": False, "locale": "ru", "quota": {"used": 0, "limit": 10}, "subscription": None,
+        "user": None, "plan": "free", "ads": False, "locale": "ru", "quota": {"used": 0, "limit": 0}, "subscription": None,
+        "worldBanUntil": None,
         "adBlocks": {"side": "", "bottom": ""},
         "legal": world.app.state.config.legal.model_dump(),  # local config/legal.yaml, if any
     }  # fmt: skip

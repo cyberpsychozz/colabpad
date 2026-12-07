@@ -2,6 +2,7 @@
 
 import re
 from typing import Any
+from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -31,7 +32,8 @@ def browser(application: FastAPI) -> TestClient:
     return TestClient(create_asgi(application))
 
 
-def sign_in(application: FastAPI, client: TestClient, email: str) -> dict[str, Any]:
+def sign_in(application: FastAPI, client: TestClient, email: str | None = None) -> dict[str, Any]:
+    email = email or f"{uuid4()}@example.test"
     if not isinstance(application.state.mailer, FakeMailbox):
         application.state.mailer = FakeMailbox()
     assert client.post("/api/auth/code", json={"email": email}).status_code == 204

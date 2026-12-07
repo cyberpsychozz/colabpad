@@ -2,30 +2,11 @@
 // guest Russian. Live cursors carry no e-mail, access changes reach open pages at once, and
 // deleting or leaving a world asks first.
 import { expect, test } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { enterWorld } from './sign-in.js';
 
 const CONNECTED = /^(Connected|На связи)$/;
 // Both clients use the same camera and viewport, so a world point is the same pixel in each.
 const PLACE = '#x=600&y=500&z=1';
-
-async function signIn(page, email) {
-  await page.getByRole('button', { name: /^(Sign in|Войти)$/ }).click();
-  await page.locator('#account-email').fill(email);
-  await page.locator('#account-consent').check();
-  await page.locator('form button[type=submit]').click();
-  await expect(page.locator('#account-code')).toBeVisible();
-  // No SMTP in the e2e server: the letter is in the server's log.
-  const log = join(process.env.E2E_DIR, 'server.log');
-  let code;
-  await expect.poll(() => {
-    const text = readFileSync(log, 'utf8');
-    const letter = text.slice(text.lastIndexOf(`Mail to ${email}`));
-    code = letter.startsWith('Mail to') ? letter.match(/\b(\d{6})\b/)?.[1] : undefined;
-    return code;
-  }).toBeTruthy();
-  await Promise.all([page.waitForEvent('load'), page.locator('#account-code').fill(code)]);
-}
 
 async function person(browser, locale, email) {
   const context = await browser.newContext({ locale });
@@ -35,8 +16,7 @@ async function person(browser, locale, email) {
     const text = String(frame.payload);
     if (text.startsWith('42[')) events.push(JSON.parse(text.slice(2)));
   }));
-  await page.goto('/w');
-  await signIn(page, email);
+  await enterWorld(page, '/w', email);
   const user = (await (await page.request.get('/api/me')).json()).user;
   return { page, context, events, user, named: name => events.filter(([n]) => n === name).map(([, d]) => d) };
 }
@@ -61,7 +41,8 @@ async function account(page) {
     await page.keyboard.press('Escape');
     await expect(page.locator('dialog.dialog')).toHaveCount(0);
   }
-  await page.locator('.account-button').click();
+  await page.locator('.menu-trigger').click();
+  await page.getByRole('menuitem', { name: /^(Private worlds|Приватные миры)$/ }).click();
   return page.locator('dialog.dialog');
 }
 
@@ -98,11 +79,14 @@ test('a guest and the host see each other\'s cursors with no e-mail; removing th
   await expect.poll(async () => near(await pixel(guest.page, tip), color)).toBe(true);
   expect(JSON.stringify(guest.events)).not.toContain('host.private');
 
-  // Hiding cursors removes it from the guest's canvas; the button relabels in the other language too.
-  await guest.page.getByRole('button', { name: 'Скрыть курсоры' }).click();
+  // Hiding cursors removes it from the guest's canvas; the menu item relabels in the other language too.
+  await guest.page.getByRole('button', { name: 'Меню' }).click();
+  await guest.page.getByRole('menuitem', { name: 'Скрыть курсоры' }).click();
   await expect.poll(async () => near(await pixel(guest.page, tip), color)).toBe(false);
   await guest.page.getByRole('button', { name: 'EN', exact: true }).click();
-  await expect(guest.page.getByRole('button', { name: 'Show cursors' })).toBeVisible();
+  await guest.page.getByRole('button', { name: 'Menu' }).click();
+  await expect(guest.page.getByRole('menuitem', { name: 'Show cursors' })).toBeVisible();
+  await guest.page.keyboard.press('Escape');
   await guest.page.getByRole('button', { name: 'RU', exact: true }).click();
 
   // The host closes the guest's access: their open page leaves for the shared world at once,

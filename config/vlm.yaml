@@ -3,7 +3,7 @@
 base_url: https://openrouter.ai/api/v1
 primary_model: google/gemini-3.8-flash
 fallback_model: qwen/qwen3-vl-235b-a22b-instruct
-# Motion receives only text and fixed drawing geometry. It can use a separate LLM.
+# Description moderation and motion are text-only and can use a separate LLM.
 motion_model: google/gemini-3.8-flash
 motion_fallback_model: qwen/qwen3-vl-235b-a22b-instruct
 temperature: 0
@@ -11,7 +11,7 @@ max_tokens: 700
 # Text-directed choreography needs more output than drawing classification (spec §4a).
 generation_max_tokens: 8192
 generation:
-  # Two sequential provider operations share this deadline; ordinary ALIVE stays at 25s.
+  # Description check, parts and motion share this deadline. Ordinary ALIVE stays at 25s.
   hard_timeout_s: 90
   request_timeout_s: 30
   description_chars: 1000
@@ -24,6 +24,6 @@ generation:
   loop_pause_ms: 2000
 timeout_s: 10
 retries: 1               # extra attempts on the primary model before the fallback
-daily_budget_usd: 5      # shared by classification, parts and motion
+daily_budget_usd: 5      # shared by classification, description moderation, parts and motion
 # Used when the provider does not report the cost of a call.
 estimated_call_usd: 0.004

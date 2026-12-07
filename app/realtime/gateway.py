@@ -10,15 +10,17 @@ from typing import Any
 import socketio
 from pydantic import ValidationError
 
+from app.auth.sessions import session_id_from_cookie_header
+from app.auth.world import require_world_access
 from app.config import GameConfig, Settings
 from app.errors import AppError, validation_error
 from app.i18n import pick_locale
 from app.models import StrokeEditIn, StrokeIn, ViewportIn, chunk_of
-from app.auth.sessions import session_id_from_cookie_header
 from app.realtime.control import Control
 from app.realtime.ratelimit import SlidingWindow
 from app.realtime.rooms import Rooms, room, session_room
 from app.repo import Repository
+from app.repo.canvases import now_ms
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +37,9 @@ class Realtime:
         self, settings: Settings, config: GameConfig, get_repo: Callable[[], Repository]
     ) -> None:
         self.settings = settings
+        self.config = config
         self.get_repo = get_repo
+        self.now_ms: Callable[[], int] = now_ms
         self.chunk_size: int = config.limits["world"]["chunk_size"]
         self.max_chunks: int = config.limits["viewport"]["max_chunks"]
         self.sio = socketio.AsyncServer(
@@ -84,6 +88,7 @@ class Realtime:
 
         async def wrapped(sid: str, data: Any = None) -> None:
             try:
+                self.require_account(sid)
                 await handler(sid, data)
             except (ValidationError, AppError):
                 pass
@@ -136,6 +141,28 @@ class Realtime:
                 await self.sio.emit("canvas:kicked", {"canvasId": canvas_id}, to=sid)
                 await self.sio.disconnect(sid)
 
+    async def ban_account(
+        self, user_id: str, until: int, author_session_id: str
+    ) -> None:
+        repo = self.get_repo()
+        for sid, session_id in list(self.sessions.items()):
+            session = repo.get_session(session_id)
+            if not session or session["user_id"] != user_id:
+                continue
+            notice = {"until": until, "refused": session_id == author_session_id}
+            try:
+                await self.sio.emit("world:banned", notice, to=sid)
+            finally:
+                await self.sio.disconnect(sid)
+
+    async def replace_canvas(self, old_id: str, next_id: str) -> None:
+        """Redirect active viewers when a private canvas is restored into a fresh replacement."""
+        for sid, (watched, _) in list(self.rooms.viewports.items()):
+            if watched == old_id:
+                await self._revoke_if_held(sid, old_id)
+                await self.sio.emit("canvas:replaced", {"canvasId": old_id, "nextId": next_id}, to=sid)
+                await self.sio.disconnect(sid)
+
     async def frozen(self, canvas_id: str, frozen: bool) -> None:
         for sid, (watched, _) in list(self.rooms.viewports.items()):
             if watched == canvas_id:
@@ -145,6 +172,10 @@ class Realtime:
         if self.ROLES.index(self.role(sid, canvas_id)) < self.ROLES.index(needed):
             raise AppError("FORBIDDEN_ROLE")
 
+    def require_account(self, sid: str) -> None:
+        repo = self.get_repo()
+        require_world_access(repo, repo.get_session(self.sessions.get(sid)), self.now_ms())
+
     def check_size(self, data: Any) -> None:
         if (
             len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode())
@@ -152,14 +183,23 @@ class Realtime:
         ):
             raise AppError("PAYLOAD_TOO_LARGE")
 
-    async def connect(self, sid: str, environ: dict[str, Any]) -> None:
-        self.locales[sid] = pick_locale(environ.get("HTTP_ACCEPT_LANGUAGE"))
-        session = self.get_repo().cookie_session(
+    async def connect(
+        self, sid: str, environ: dict[str, Any], auth: Any = None
+    ) -> None:
+        locale = pick_locale(environ.get("HTTP_ACCEPT_LANGUAGE"))
+        repo = self.get_repo()
+        session = repo.cookie_session(
             session_id_from_cookie_header(environ.get("HTTP_COOKIE"))
         )
-        if session:
-            self.sessions[sid] = session["id"]
-            await self.sio.enter_room(sid, session_room(session["id"]))
+        try:
+            require_world_access(repo, session, self.now_ms())
+        except AppError as exc:
+            error = exc.body(locale)["error"]
+            raise socketio.exceptions.ConnectionRefusedError(error["message"], error) from None
+        assert session is not None
+        self.locales[sid] = locale
+        self.sessions[sid] = session["id"]
+        await self.sio.enter_room(sid, session_room(session["id"]))
 
     async def emit(self, event: str, data: dict[str, Any], rooms: list[str]) -> None:
         if rooms:
@@ -194,6 +234,7 @@ class Realtime:
     ) -> dict[str, Any]:
         locale = self.locales.get(sid, "en")
         try:
+            self.require_account(sid)
             return await handler()
         except ValidationError as exc:
             return validation_error(exc).body(locale)
@@ -204,7 +245,10 @@ class Realtime:
             return AppError("INTERNAL").body(locale)
 
     async def clock(self, sid: str, data: Any = None) -> dict[str, Any]:
-        from app.repo.canvases import now_ms
+        try:
+            self.require_account(sid)
+        except AppError as exc:
+            return exc.body(self.locales.get(sid, "en"))
         return {"serverTime": now_ms()}
 
     async def viewport(self, sid: str, data: Any) -> dict[str, Any]:
@@ -257,7 +301,10 @@ class Realtime:
             if not self.stroke_limit.consume(sid):
                 raise AppError("RATE_LIMITED")
             self.require_role(sid, canvas_id, "editor")
-            canvas = self.get_repo().get_canvas(canvas_id)
+            repo = self.get_repo()
+            canvas = repo.get_canvas(canvas_id)
+            from app.repo.canvases import now_ms
+            repo.check_draft_editable(canvas_id, now_ms(), self.config.limits["places"])
             bounds = (canvas["bounds_w"], canvas["bounds_h"])
             stroke = StrokeIn.model_validate(
                 data,
@@ -270,6 +317,7 @@ class Realtime:
             chunk = chunk_of(stroke.points, self.chunk_size, bounds)
             assert chunk is not None  # checked by StrokeIn
             async with self.write_lock:
+                self.require_account(sid)
                 session_id = self.sessions.get(sid)
                 saved, inserted = self.get_repo().insert_stroke(
                     stroke, chunk, session_id
@@ -303,6 +351,8 @@ class Realtime:
             raise AppError("FORBIDDEN_ROLE")
         if not self.stroke_limit.consume(sid):
             raise AppError("RATE_LIMITED")
+        from app.repo.canvases import now_ms
+        self.get_repo().check_draft_editable(canvas_id, now_ms(), self.config.limits["places"])
         async with self.write_lock:
             changes, skipped = self.get_repo().edit_strokes(
                 edit, session_id, lambda seq: self.stroke_locked(canvas_id, seq)

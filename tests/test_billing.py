@@ -19,7 +19,7 @@ from app.billing.gateway import (
     PAY_URL, RECURRING_URL, Robokassa, UnconfiguredPayments, build_payments, kopecks, rubles,
 )  # fmt: skip
 from app.config import Settings
-from app.db import connect
+from app.db import SCHEMA_VERSION, connect
 from app.main import create_app, create_asgi
 from app.i18n import translate
 from tests.accounts import DAY, browser, set_clock, sign_in
@@ -200,6 +200,7 @@ def test_lapsed_subscription_freezes_worlds_and_paying_unfreezes(application: Fa
     world = client.post("/api/canvases", json={"title": "Farm"}).json()["id"]
     client.put(f"/api/canvases/{world}/access", json={"linkRole": "editor"})
     guest = browser(application)
+    sign_in(application, guest)
 
     def state() -> tuple[str, bool, str, str]:
         canvas = client.get(f"/api/canvases/{world}").json()
@@ -379,6 +380,7 @@ def test_gateway_settings_signatures_and_amounts() -> None:
 
 
 V2_BILLING = """
+DROP TABLE world_moderation;
 DROP TABLE payment;
 CREATE TABLE payment (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES app_user(id),
   yk_payment_id TEXT UNIQUE NOT NULL, amount_kop INTEGER NOT NULL, currency TEXT NOT NULL,
@@ -406,8 +408,8 @@ def test_a_version_2_database_moves_to_robokassa_keeping_everything(tmp_path: Pa
     with sqlite3.connect(path) as old:
         old.executescript(V2_BILLING)
     db = connect(path)
-    # Old databases gain soft-delete and geometry without rewriting their ink.
-    assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+    # All migrations run in order: soft-delete, geometry and moderation, without rewriting ink.
+    assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     assert db.execute("SELECT deleted_at FROM canvas WHERE id='c'").fetchone()[0] is None
     # YooKassa's payments are kept (payment rows are never deleted), strokes untouched.
     assert dict(db.execute("SELECT yk_payment_id, status FROM payment_yookassa").fetchone()) == {
@@ -420,7 +422,7 @@ def test_a_version_2_database_moves_to_robokassa_keeping_everything(tmp_path: Pa
     db.execute("INSERT INTO payment(id,user_id,inv_id,plan,amount_kop,currency,status,created_at)"
                " VALUES('n','u',1,'plus_month',29900,'RUB','pending',0)")  # fmt: skip
     db.close()
-    connect(path).close()  # opening a current database again changes nothing
+    connect(path).close()  # reopening the migrated database changes nothing
 
 
 def test_a_version_3_database_gains_soft_delete_and_keeps_everything(tmp_path: Path) -> None:
@@ -428,6 +430,7 @@ def test_a_version_3_database_gains_soft_delete_and_keeps_everything(tmp_path: P
     connect(path).close()
     with sqlite3.connect(path) as old:
         old.executescript("""
+            DROP TABLE world_moderation;
             ALTER TABLE canvas DROP COLUMN deleted_at;
             DROP INDEX stroke_gesture;
             ALTER TABLE stroke DROP COLUMN gesture_id;
@@ -440,7 +443,7 @@ def test_a_version_3_database_gains_soft_delete_and_keeps_everything(tmp_path: P
             PRAGMA user_version=3;
         """)
     db = connect(path)
-    assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     assert dict(db.execute("SELECT title, link_role, deleted_at FROM canvas WHERE id='p'").fetchone()) == {
         "title": "Farm", "link_role": "player", "deleted_at": None}  # fmt: skip
     assert db.execute("SELECT count(*) FROM stroke").fetchone()[0] == 1
