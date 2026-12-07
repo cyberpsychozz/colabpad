@@ -77,11 +77,12 @@ def test_viewport_strokes_limits_and_errors(client: TestClient, application: Fas
         assert (await realtime.add("a", stroke)) == saved
         assert (await realtime.add("a", stroke)) == saved
         emitted = [call.args[0] for call in realtime.sio.emit.call_args_list]
-        # Each newly watched chunk gets a world:snapshot; the stroke goes out once.
-        assert emitted == ["world:snapshot", "world:snapshot", "stroke:new"]
+        # Each newly watched chunk gets a world:snapshot; the stroke goes out once, and the
+        # author's other sockets are told it is theirs.
+        assert emitted == ["world:snapshot", "world:snapshot", "stroke:new", "stroke:owned"]
         snapshot = realtime.sio.emit.call_args_list[0]
         assert snapshot.args[1] == {"cx": 2, "cy": 4, "entities": []} and snapshot.kwargs == {"to": "a"}
-        sent = realtime.sio.emit.call_args
+        sent = realtime.sio.emit.call_args_list[2]
         assert sent.kwargs == {"room": "world:2:4", "skip_sid": "a"}
         for _ in range(30):
             reply = await realtime.add("a", stroke)

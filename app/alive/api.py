@@ -22,8 +22,10 @@ def create_router() -> APIRouter:
     async def me(request: Request, session: Session) -> dict[str, Any]:
         state = request.app.state
         quota = state.alive.quota(session)
+        is_mod = state.repo.is_moderator(session["user_id"])
         return {
             "user": state.repo.public_user(session["user_id"]),
+            **({"moderator": True} if is_mod else {}),
             "plan": "free" if quota["plan"] == "anon" else quota["plan"],
             "ads": state.config.flags.ads.enabled and quota["plan"] != "plus",
             "adBlocks": {"side": state.settings.ads_block_side, "bottom": state.settings.ads_block_bottom},
@@ -55,7 +57,9 @@ def create_router() -> APIRouter:
         state = request.app.state
         canvas = state.repo.get_canvas(check_id(canvas_id))
         require_role(request, canvas, session, "editor")
+        state.repo.check_draft_editable(canvas["id"], state.billing.now(), state.config.limits["places"])
         job, quota = state.alive.submit(canvas, session, body.lasso, body.description)
+        state.repo.touch_place_world_dirty(canvas["id"], state.billing.now())
         await state.alive.announce(job, session["nickname"])
         return {"jobId": job.id, "quota": quota}
 

@@ -3,9 +3,11 @@
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 7
 
-# Migrations from earlier Living Canvas releases (docs/spec.md §5).
+# 2 → 3 moved payments from YooKassa to Robokassa (docs/spec.md §5).
+# 3 → 4 adds soft-delete for private canvases. 4 → 5 adds stroke geometry.
+# 5 → 6 adds the gesture a stroke piece belongs to. 6 → 7 adds world moderation.
 MIGRATIONS = {
     2: """
         ALTER TABLE payment RENAME TO payment_yookassa;
@@ -16,6 +18,12 @@ MIGRATIONS = {
         ALTER TABLE canvas ADD COLUMN deleted_at INTEGER;
     """,
     4: """
+        ALTER TABLE stroke ADD COLUMN kind TEXT NOT NULL DEFAULT 'ink' CHECK (kind IN ('ink','fill','marks'));
+    """,
+    5: """
+        ALTER TABLE stroke ADD COLUMN gesture_id TEXT;
+    """,
+    6: """
         CREATE TABLE world_moderation (
             user_id TEXT PRIMARY KEY NOT NULL REFERENCES app_user(id),
             strike_count INTEGER NOT NULL CHECK (strike_count >= 0),
@@ -38,6 +46,9 @@ def connect(path: str) -> sqlite3.Connection:
         isolation_level=None,
     )
     connection.row_factory = sqlite3.Row
+    connection.create_function(
+        "py_lower", 1, lambda s: s.casefold() if isinstance(s, str) else s, deterministic=True
+    )
     connection.execute("PRAGMA journal_mode=WAL")
     connection.execute("PRAGMA foreign_keys=ON")
     connection.execute("PRAGMA busy_timeout=5000")
@@ -65,5 +76,14 @@ def connect(path: str) -> sqlite3.Connection:
             "Move or delete it and start again (see docs/deploy.md)."
         )
     connection.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
+    place_cols = {row[1] for row in connection.execute("PRAGMA table_info(place)").fetchall()}
+    if place_cols and "remoderation" not in place_cols:
+        connection.execute(
+            "ALTER TABLE place ADD COLUMN remoderation INTEGER NOT NULL DEFAULT 0 CHECK (remoderation IN (0,1))"
+        )
+    connection.execute("DROP INDEX IF EXISTS place_queue")
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS place_queue ON place (status, remoderation DESC, author_plus DESC, created_at ASC)"
+    )
     connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     return connection

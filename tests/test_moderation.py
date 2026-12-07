@@ -153,7 +153,7 @@ def test_ban_cancels_the_chooser_and_other_provider_calls_and_failure_is_idempot
     assert not service.locks.owner
 
 
-def test_v4_migration_preserves_world_and_ban_survives_reopen(tmp_path: Path) -> None:
+def test_v6_migration_preserves_world_and_ban_survives_reopen(tmp_path: Path) -> None:
     path = str(tmp_path / "world.db")
     db = connect(path)
     repo = Repository(db)
@@ -161,7 +161,7 @@ def test_v4_migration_preserves_world_and_ban_survives_reopen(tmp_path: Path) ->
     repo.ensure_world(19456, 11264)
     repo.insert_stroke(stroke_in(), (0, 0))
     db.execute("DROP TABLE world_moderation")
-    db.execute("PRAGMA user_version=4")
+    db.execute("PRAGMA user_version=6")
     db.close()
     db = connect(path)
     assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION

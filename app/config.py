@@ -88,6 +88,10 @@ class Settings(BaseSettings):
     def sprites_dir(self) -> Path:
         return self.data_dir / "sprites"
 
+    @property
+    def places_dir(self) -> Path:
+        return self.data_dir / "places"
+
 
 class _Flag(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -158,7 +162,7 @@ class GameConfig:
         ads_txt = directory / "ads.txt"
         self.ads_txt = ads_txt.read_text("utf-8") if ads_txt.is_file() else None
         chunk = self.limits["world"]["chunk_size"]
-        for key in ("world", "private_world"):
+        for key in ("world", "private_world", "places"):
             for side in ("bounds_w", "bounds_h"):
                 value = self.limits[key][side]
                 if value <= 0 or value % chunk:

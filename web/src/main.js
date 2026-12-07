@@ -3,10 +3,13 @@ import { detectLocale, getLocale, onLocaleChange, setLocale, t } from './i18n/i1
 import { brand, languageSwitch, refreshLanguageSwitch, siteFooter } from './ui/chrome.js';
 import { $, element, localize, storage } from './ui/dom.js';
 import { putLocale } from './api.js';
-import { loadMe } from './me.js';
-import { accountButton } from './ui/account.js';
+import { loadMe, currentMe } from './me.js';
+import { accountButton, openPrivateWorlds } from './ui/account.js';
 import { DOCS } from './legal.js';
 import { openLegal } from './ui/legal.js';
+import { createNavMenu } from './ui/menu.js';
+import { openModeration } from './ui/moderation.js';
+import { openPlaces } from './ui/places.js';
 import { openBillingReturn, openPlans } from './ui/plans.js';
 import { openWorld } from './ui/world.js';
 
@@ -26,30 +29,44 @@ function applyLocale() {
 }
 
 function home() {
+  const menu = createNavMenu(() => [
+    { href: '/w', key: 'account.sharedWorld' },
+    { href: '/places', key: 'nav.gallery' },
+    { key: 'account.worlds', onclick: openPrivateWorlds },
+    ...(currentMe().moderator ? [{ href: '/moderation', key: 'nav.moderation' }] : []),
+  ]);
   root.replaceChildren(element('div', { class: 'home' },
-    element('header', { class: 'site-header' }, brand(), element('span', { class: 'spacer' }), accountButton(), languageSwitch()),
+    element('header', { class: 'site-header' },
+      brand(), element('span', { class: 'spacer' }),
+      menu.el, accountButton(), languageSwitch()),
     element('main', {}, element('div', { class: 'hero' }, element('div', { class: 'hero-copy' },
       element('span', { class: 'eyebrow' }, element('span', { class: 'status-dot green' }), ' ', element('span', { 'data-i18n': 'landing.eyebrow' })),
       element('h1', { 'data-i18n': 'landing.title' }),
       element('p', { class: 'hero-description', 'data-i18n': 'landing.lead' }),
-      element('a', { class: 'button primary large', href: '/w' }, element('span', { 'data-i18n': 'landing.enter' }), element('span', { 'aria-hidden': 'true' }, '↗')),
+      element('div', { class: 'gate-actions' },
+        element('a', { class: 'button primary large', href: '/w' }, element('span', { 'data-i18n': 'landing.enter' }), element('span', { 'aria-hidden': 'true' }, '↗')),
+        element('a', { class: 'button large', href: '/places' }, element('span', { 'data-i18n': 'nav.places' }), element('span', { 'aria-hidden': 'true' }, '★'))),
       element('p', { class: 'small-note', 'data-i18n': 'landing.note' })))),
     siteFooter()));
   localize(root);
+  return () => menu.destroy();
 }
 
 async function route() {
   cleanup(); cleanup = () => {};
+  titleKey = 'app.title';
   const me = await loadMe();
   if (me.locale && me.locale !== getLocale()) putLocale(getLocale()).catch(() => {});
   const path = location.pathname;
   const slug = path.match(/^\/p\/([A-Za-z0-9_-]{10})$/)?.[1];
   if (path === '/w' || slug) {
     cleanup = await openWorld(root, slug || WORLD_ID);
-  } else if (path === '/plans') cleanup = openPlans(root);
+  } else if (path === '/places') { titleKey = 'places.title'; cleanup = openPlaces(root); }
+  else if (path === '/moderation') { titleKey = 'moderation.title'; cleanup = openModeration(root); }
+  else if (path === '/plans') cleanup = openPlans(root);
   else if (path === '/billing/return') cleanup = openBillingReturn(root);
   else if (LEGAL_PAGES.has(path)) { titleKey = DOCS[path.slice(1)].title; cleanup = openLegal(root, path.slice(1)); }
-  else home();
+  else cleanup = home();
 }
 
 setLocale(detectLocale(storage.get('collabpad-locale'), navigator.language));

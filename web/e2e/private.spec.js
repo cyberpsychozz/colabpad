@@ -41,7 +41,8 @@ async function account(page) {
     await page.keyboard.press('Escape');
     await expect(page.locator('dialog.dialog')).toHaveCount(0);
   }
-  await page.locator('.account-button').click();
+  await page.locator('.menu-trigger').click();
+  await page.getByRole('menuitem', { name: /^(Private worlds|Приватные миры)$/ }).click();
   return page.locator('dialog.dialog');
 }
 
@@ -78,11 +79,14 @@ test('a guest and the host see each other\'s cursors with no e-mail; removing th
   await expect.poll(async () => near(await pixel(guest.page, tip), color)).toBe(true);
   expect(JSON.stringify(guest.events)).not.toContain('host.private');
 
-  // Hiding cursors removes it from the guest's canvas; the button relabels in the other language too.
-  await guest.page.getByRole('button', { name: 'Скрыть курсоры' }).click();
+  // Hiding cursors removes it from the guest's canvas; the menu item relabels in the other language too.
+  await guest.page.getByRole('button', { name: 'Меню' }).click();
+  await guest.page.getByRole('menuitem', { name: 'Скрыть курсоры' }).click();
   await expect.poll(async () => near(await pixel(guest.page, tip), color)).toBe(false);
   await guest.page.getByRole('button', { name: 'EN', exact: true }).click();
-  await expect(guest.page.getByRole('button', { name: 'Show cursors' })).toBeVisible();
+  await guest.page.getByRole('button', { name: 'Menu' }).click();
+  await expect(guest.page.getByRole('menuitem', { name: 'Show cursors' })).toBeVisible();
+  await guest.page.keyboard.press('Escape');
   await guest.page.getByRole('button', { name: 'RU', exact: true }).click();
 
   // The host closes the guest's access: their open page leaves for the shared world at once,

@@ -89,6 +89,8 @@ CREATE TABLE IF NOT EXISTS stroke (
     session_id TEXT,
     color TEXT NOT NULL,
     width REAL NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'ink' CHECK (kind IN ('ink','fill','marks')),
+    gesture_id TEXT,
     points TEXT NOT NULL,
     chunk_x INTEGER NOT NULL,
     chunk_y INTEGER NOT NULL,
@@ -97,6 +99,25 @@ CREATE TABLE IF NOT EXISTS stroke (
     UNIQUE (canvas_id, client_id)
 );
 CREATE INDEX IF NOT EXISTS stroke_chunk ON stroke (canvas_id, chunk_x, chunk_y, seq);
+CREATE INDEX IF NOT EXISTS stroke_gesture ON stroke (canvas_id, gesture_id) WHERE gesture_id IS NOT NULL;
+
+-- Reversible edits keep the original ink and its simulation fates immutable.
+CREATE TABLE IF NOT EXISTS stroke_edit (
+    id INTEGER PRIMARY KEY,
+    canvas_id TEXT NOT NULL REFERENCES canvas(id),
+    session_id TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    hidden INTEGER NOT NULL CHECK (hidden IN (0, 1)),
+    UNIQUE (canvas_id, session_id, client_id)
+);
+CREATE TABLE IF NOT EXISTS stroke_visibility (
+    canvas_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    edit_id INTEGER NOT NULL REFERENCES stroke_edit(id),
+    PRIMARY KEY (canvas_id, seq, edit_id),
+    FOREIGN KEY (canvas_id, seq) REFERENCES stroke (canvas_id, seq)
+);
+CREATE INDEX IF NOT EXISTS stroke_visibility_edit ON stroke_visibility (edit_id);
 
 -- A stroke's fate: append-only and IMMUTABLE. Forward only:
 -- (none) -> consumed -> fossil, or (none) -> destroyed.
@@ -119,6 +140,14 @@ CREATE TRIGGER IF NOT EXISTS stroke_fate_no_update BEFORE UPDATE ON stroke_fate
     BEGIN SELECT RAISE(ABORT, 'stroke fates are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS stroke_fate_no_delete BEFORE DELETE ON stroke_fate
     BEGIN SELECT RAISE(ABORT, 'stroke fates are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS stroke_edit_no_update BEFORE UPDATE ON stroke_edit
+    BEGIN SELECT RAISE(ABORT, 'stroke edits are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS stroke_edit_no_delete BEFORE DELETE ON stroke_edit
+    BEGIN SELECT RAISE(ABORT, 'stroke edits are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS stroke_visibility_no_update BEFORE UPDATE ON stroke_visibility
+    BEGIN SELECT RAISE(ABORT, 'stroke visibility is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS stroke_visibility_no_delete BEFORE DELETE ON stroke_visibility
+    BEGIN SELECT RAISE(ABORT, 'stroke visibility is immutable'); END;
 CREATE TRIGGER IF NOT EXISTS stroke_fate_forward_only BEFORE INSERT ON stroke_fate
     BEGIN
         SELECT RAISE(ABORT, 'invalid stroke fate transition')
@@ -208,4 +237,82 @@ CREATE TABLE IF NOT EXISTS metric (
 CREATE TABLE IF NOT EXISTS login_cookie (
     digest TEXT PRIMARY KEY,
     session_id TEXT NOT NULL UNIQUE REFERENCES session(id)
+);
+
+-- Roles granted directly in the database (e.g. moderators of community places).
+CREATE TABLE IF NOT EXISTS user_role (
+    user_id TEXT NOT NULL REFERENCES app_user(id),
+    role TEXT NOT NULL CHECK (role IN ('moderator','admin')),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, role)
+);
+
+-- Separate bounded worlds created in or downloaded from the community gallery (/places).
+CREATE TABLE IF NOT EXISTS place_world (
+    canvas_id TEXT PRIMARY KEY REFERENCES canvas(id),
+    origin TEXT NOT NULL CHECK (origin IN ('draft','cloned')),
+    source_place_id TEXT,
+    dirty INTEGER NOT NULL DEFAULT 1 CHECK (dirty IN (0,1)),
+    updated_at INTEGER NOT NULL
+);
+
+-- Community places: immutable snapshots published to the moderated catalog.
+CREATE TABLE IF NOT EXISTS place (
+    id TEXT PRIMARY KEY,
+    author_user_id TEXT NOT NULL REFERENCES app_user(id),
+    source_canvas_id TEXT REFERENCES canvas(id),
+    title TEXT NOT NULL,
+    category TEXT NOT NULL CHECK (category IN ('other','race','park','battle','art','puzzle')),
+    preview_path TEXT,
+    snapshot TEXT NOT NULL,
+    author_plus INTEGER NOT NULL DEFAULT 0 CHECK (author_plus IN (0,1)),
+    status TEXT NOT NULL CHECK (status IN ('pending','approved','rejected')) DEFAULT 'pending',
+    remoderation INTEGER NOT NULL DEFAULT 0 CHECK (remoderation IN (0,1)),
+    moderation_note TEXT,
+    moderated_by TEXT REFERENCES app_user(id),
+    moderated_at INTEGER,
+    likes_count INTEGER NOT NULL DEFAULT 0,
+    plays_count INTEGER NOT NULL DEFAULT 0,
+    reports_count INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS place_gallery ON place (status, likes_count DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS place_queue ON place (status, remoderation DESC, author_plus DESC, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS place_like (
+    place_id TEXT NOT NULL REFERENCES place(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES app_user(id),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (place_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS place_report (
+    place_id TEXT NOT NULL REFERENCES place(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES app_user(id),
+    reason TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (place_id, user_id)
+);
+
+-- World backups: daily automatic snapshots (all users) and 30-day manual snapshots (Plus).
+CREATE TABLE IF NOT EXISTS canvas_backup (
+    id TEXT PRIMARY KEY,
+    canvas_id TEXT NOT NULL REFERENCES canvas(id),
+    owner_user_id TEXT NOT NULL REFERENCES app_user(id),
+    kind TEXT NOT NULL CHECK (kind IN ('daily','manual')),
+    snapshot TEXT NOT NULL,
+    stroke_count INTEGER NOT NULL DEFAULT 0,
+    entity_count INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS canvas_backup_canvas ON canvas_backup (canvas_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS canvas_backup_expires ON canvas_backup (expires_at);
+
+-- Keeps sprites referenced by published places or active backups from being purged on entity death.
+CREATE TABLE IF NOT EXISTS snapshot_sprite (
+    sprite_id TEXT NOT NULL REFERENCES sprite(id),
+    ref_kind TEXT NOT NULL CHECK (ref_kind IN ('place','backup')),
+    ref_id TEXT NOT NULL,
+    PRIMARY KEY (sprite_id, ref_kind, ref_id)
 );

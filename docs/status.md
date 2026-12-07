@@ -53,6 +53,19 @@ Test runs: [`reports/`](reports/).
   The shipped OpenRouter config now includes the required generation limits; offline HTTP
   regression tests cover both ALIVE paths and description rejection before provider calls.
   Implementation verification: [`reports/generated-animation.md`](reports/generated-animation.md).
+  2026-12-01: every stick figure failed. Production refused at the parts stage
+  (`unsupported/cannot_satisfy` → ANIMATION_UNSUPPORTED) because `parts.md` v4 told
+  the model to refuse when a limb box could not exclude body lines; v5 drops that rule
+  and names stick figures as supported. Locally the parts were accepted, but arm boxes
+  whose edge lay on the torso took fragments of it, and the right arm box took the
+  bottom of the head, so preparation failed with "head: joint does not touch the body"
+  (ANIMATION_INVALID). Parts that own a whole stroke now take no fragments. The recorded
+  case is a regression test. Real-provider refusal rate with v5 is still unmeasured.
+  Local logs also showed `classify ... invalid JSON at line 3, column 3`: replies cut
+  off after the first property, the shape of a reply truncated at `max_tokens` (700 for
+  classification), most likely by Gemini reasoning tokens. Truncated replies are now
+  logged as such with token counts; whether to raise the classification limit or
+  lower reasoning effort awaits those counts from a real run.
 
 - A real Robokassa test shop ([`billing.md`](billing.md)): the link, ResultURL and recurring requests are checked against
   Robokassa's docs only (pytest with a mocked transport, and a browser scenario that stops
@@ -92,6 +105,15 @@ Test runs: [`reports/`](reports/).
 - The legal pages (§9b) are written by an engineer from Robokassa's and Yandex's checklists,
   not by a lawyer. Worth a read before moderation, especially the refund terms (unused whole
   days, within 10 days) in `/offer` §4, which are a business decision.
+
+- Drawing tools, eraser, undo and redo (spec §2, §12 scenarios 19 and 20): covered by server,
+  unit and two-browser tests, and looked at by hand once in a single browser. Known gaps:
+  - Strokes saved before schema 6 have no gesture: the eraser takes them one saved record
+    at a time, so the far side of an old line across a chunk border stays.
+  - The paint bucket can leave a one-pixel light seam between an outline and the fill,
+    where the outline's anti-aliased edge falls outside the colour tolerance.
+  - Undo history lives in the tab: a reload or another tab starts with an empty history.
+    Ownership is the browser session, so ink can only be erased from the session that drew it.
 
 ## Open questions for the human
 

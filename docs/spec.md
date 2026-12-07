@@ -17,7 +17,7 @@ system **as it is built**. Code, config and tests cite it by section ("spec §5"
 
 ## 1. What it is
 
-The user signs in by e-mail, draws (no undo), clicks **✨**, lassoes a drawing and presses **ОЖИВИ** (RU) / **ALIVE** (EN).
+The user signs in by e-mail, draws, clicks **✨**, lassoes a drawing and presses **ОЖИВИ** (RU) / **ALIVE** (EN).
 1. While the server works, the selected area is covered in animated **fairy goo** («волшебная слизь») that every viewer nearby sees.
 2. A VLM sorts the drawing into one of **13 object types**, or the fallback "living scribble", and marks body parts.
 3. The server builds a **procedural rig from the user's own lines** and bakes a sprite sheet.
@@ -98,6 +98,10 @@ on the server. The VLM has a
 - The VLM, storage, mail and payments each sit behind an interface with a **fake** implementation for tests.
 - The world is split into **1024×1024 px chunks**. The shared world is **19 456 × 11 264 px (19 × 11 chunks)**, set in `config/limits.yaml` and re-applied at each startup.
 - **Every stroke lies in one chunk.** The client cuts strokes at chunk borders; the server rejects a stroke that spans two.
+- Line, rectangle and ellipse tools preview an outline while dragging and save it as ink on release. Shift constrains lines to 45° increments, rectangles to squares and ellipses to circles. The outline uses the current brush colour and width.
+- The brush and shape tools support solid, dashed and dotted lines. The bucket uses the visible static ink to fill enclosed regions in the current colour. The area must fit in the visible sample, up to 1024×1024 world pixels around the seed. Open regions receive no paint (`tool.fillOpen`). If a chunk under the sample has not loaded yet, nothing is painted and the player sees `tool.fillLoading`.
+- The stroke eraser hides touched static ink from the current browser session. Each drag is saved with a `gestureId` shared by all its pieces (chunk borders and long strokes split one drag into several records), and erasing any piece hides every piece of that drag. Undo and redo operate on whole drawing or erasing gestures from the current tab, including their chunk fragments. A new gesture clears redo. Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, ⌘Z, and ⌘⇧Z are supported.
+- Visibility changes are broadcast and persist across reloads. The original stroke and any simulation fate remain immutable. Hidden ink is skipped by ALIVE and explosions. Ink that is locked for ALIVE or already has a fate is left as it is; when the server reports `skipped` for an erase, undo or redo, the player sees `tool.editSkipped`, and the history step still counts.
 - A client subscribes to **≤ 12 chunks** (the viewport plus a ring); zoom-out is limited so the viewport never needs more.
 
 ---
@@ -238,8 +242,10 @@ There is no manual chooser or procedural-animation fallback for this operation.
 Generation uses three sequential schema-constrained OpenRouter operations. First,
 `Vlm.description_is_unsafe(description)` receives only the requested action and
 returns a required boolean. Then `Vlm.identify_parts(image_png)` receives only
-the padded raster, using `prompts/parts.md` v5. `Vlm.animate(prepared_drawing, description)`
-receives the fixed geometry and requested action, using `prompts/generate.md` v4.
+the padded raster (no action text), using `prompts/parts.md` v5.
+`Vlm.animate(prepared_drawing, description)` receives only text: the fixed prepared
+geometry and the requested action, using `prompts/generate.md` v4. The motion schema
+has no parts, boxes, pivots or labels; it cannot replace geometry.
 The compiler combines the motion tracks with the prepared parts. The text check
 allows 128 output tokens, and parts and motion each allow 8,192. All three share
 the key, VLM-only proxy, daily budget and retry policy. Vision uses `primary_model` /
@@ -267,7 +273,10 @@ fields, enums and minimum key count remain in the wire schema. Every response is
 still validated against the full `Motion` model and canonical compiler limits;
 other providers retain the full wire schema. The schema simplification applies only to motion. The output-token allowance still bounds response size.
 Generation failures use VLM_TIMEOUT / VLM_UNAVAILABLE; invalid plans or geometry
-use ANIMATION_INVALID. Structured unsupported results map to ANIMATION_OTHER_ACTORS,
+use ANIMATION_INVALID. A reply with `finish_reason:"length"` is a failed attempt
+logged as truncated at the output-token limit (with reasoning and completion token
+counts when reported), not parsed as JSON; it follows the same retry/fallback policy
+in every operation, classification included. Structured unsupported results map to ANIMATION_OTHER_ACTORS,
 ANIMATION_GAMEPLAY, ANIMATION_MISSING_PARTS or ANIMATION_UNSUPPORTED. Provider text
 is never shown as an error. Unsafe and multiple selection policies still apply.
 Successful drawings are stored as type `doodle` with mode `scripted_visual`.
@@ -290,7 +299,13 @@ invalid; boxes are not guessed or silently repaired. Errors name the part and fi
 assigned to actual stroke layers before motion planning.
 A single joint limb occupying at least 60% of
 a separate stroke's arc length keeps the short remaining attachment stub when the
-stroke has only one ownership transition. Open joint strokes offer their endpoints
+stroke has only one ownership transition. A non-wheel part that owns at least one
+whole stroke was drawn separately and takes no fragments of other strokes: its
+samples on mixed strokes return to the remaining owners (a stick figure's arm boxes
+whose edge lies on the torso leave the torso whole with the body). If one joint part
+then owns at least 60% of such a stroke's arc length, it takes the whole stroke
+regardless of the number of transitions (a head circle whose bottom an arm box
+grazed stays one head). Open joint strokes offer their endpoints
 near body ink (within the widest stroke width + 3% of raster long side + 2.5 raster
 px). A stroke whose endpoints are within three stroke widths is treated as closed:
 its nearest body-contact contour samples are candidates instead of its start/end.
@@ -452,7 +467,9 @@ worlds again at the expiration timestamp.
 - JSON is stored as TEXT
 - every enum gets a CHECK constraint
 - `PRAGMA foreign_keys=ON`
-- Migrations in `app/db.py` run in order at startup. Version 2 → 3 moves payments from YooKassa to Robokassa, keeping the old payments in `payment_yookassa`. Version 3 → 4 adds `canvas.deleted_at` for soft deletion. Version 4 → 5 adds `world_moderation` (§4b). Unsupported versions are refused with a clear error.
+- A database from another schema version (`PRAGMA user_version`) is refused at startup with a clear error. The migrations (`app/db.py`) run in order on the first start: 2 → 3 (YooKassa → Robokassa): `payment` is renamed `payment_yookassa` and kept, `subscription.yk_payment_method_id` becomes an empty `parent_inv_id`; 3 → 4 adds the empty `canvas.deleted_at` (soft delete of private worlds); 6 → 7 adds the empty `world_moderation` table (§4b). Everything else is untouched.
+- The additive `stroke_edit` and `stroke_visibility` tables are created on startup. The first stores one append-only receipt per editor, canvas and operation UUID. The second links a receipt to each affected stroke. The highest edit ID determines visibility unless the stroke has a simulation fate. Triggers forbid updating or deleting rows in both tables.
+- Migration 4 → 5 adds `stroke.kind` and defaults existing strokes to `ink`. Migration 5 → 6 adds the nullable `stroke.gesture_id`; older strokes have none and are edited one record at a time. `marks` stores independent segments or dots as point pairs. `fill` stores filled rectangles as top-left and bottom-right point pairs. Each record stays in one chunk and uses the same append-only rules.
 
 ```sql
 CREATE TABLE app_user (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, display_name TEXT,
@@ -487,16 +504,24 @@ CREATE TABLE quota (subject TEXT, day TEXT, alive_used INTEGER NOT NULL DEFAULT 
 -- Strokes: append-only and IMMUTABLE. Points in world coords; every stroke lies in one chunk.
 CREATE TABLE stroke (id INTEGER PRIMARY KEY AUTOINCREMENT, canvas_id TEXT NOT NULL REFERENCES canvas(id),
   seq INTEGER NOT NULL, client_id TEXT NOT NULL, session_id TEXT, color TEXT NOT NULL, width REAL NOT NULL,
-  points TEXT NOT NULL, chunk_x INTEGER NOT NULL, chunk_y INTEGER NOT NULL, created_at INTEGER NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'ink' CHECK (kind IN ('ink','fill','marks')), gesture_id TEXT, points TEXT NOT NULL, chunk_x INTEGER NOT NULL, chunk_y INTEGER NOT NULL, created_at INTEGER NOT NULL,
   UNIQUE (canvas_id, seq), UNIQUE (canvas_id, client_id));
 CREATE INDEX stroke_chunk ON stroke (canvas_id, chunk_x, chunk_y, seq);
+CREATE INDEX stroke_gesture ON stroke (canvas_id, gesture_id) WHERE gesture_id IS NOT NULL;
 -- A stroke's fate: append-only and IMMUTABLE. Forward only: (none) → consumed → fossil, or (none) → destroyed.
 CREATE TABLE stroke_fate (canvas_id TEXT NOT NULL, seq INTEGER NOT NULL,
   fate TEXT NOT NULL CHECK (fate IN ('consumed','destroyed','fossil')), entity_id TEXT, at INTEGER NOT NULL,
   PRIMARY KEY (canvas_id, seq, fate), FOREIGN KEY (canvas_id, seq) REFERENCES stroke (canvas_id, seq));
 -- Current state = latest fate for (canvas_id, seq); no row = static.
--- Triggers: BEFORE UPDATE / BEFORE DELETE ON stroke and ON stroke_fate → RAISE(ABORT);
--- BEFORE INSERT ON stroke_fate enforces the forward-only transitions.
+-- Visibility edits (erase, undo, redo): append-only and IMMUTABLE. The highest edit_id wins.
+CREATE TABLE stroke_edit (id INTEGER PRIMARY KEY, canvas_id TEXT NOT NULL REFERENCES canvas(id),
+  session_id TEXT NOT NULL, client_id TEXT NOT NULL, hidden INTEGER NOT NULL CHECK (hidden IN (0, 1)),
+  UNIQUE (canvas_id, session_id, client_id));
+CREATE TABLE stroke_visibility (canvas_id TEXT NOT NULL, seq INTEGER NOT NULL,
+  edit_id INTEGER NOT NULL REFERENCES stroke_edit(id), PRIMARY KEY (canvas_id, seq, edit_id),
+  FOREIGN KEY (canvas_id, seq) REFERENCES stroke (canvas_id, seq));
+-- Triggers: BEFORE UPDATE / BEFORE DELETE ON stroke, stroke_fate, stroke_edit and
+-- stroke_visibility → RAISE(ABORT); BEFORE INSERT ON stroke_fate enforces the forward-only transitions.
 
 CREATE TABLE alive_job (id TEXT PRIMARY KEY, canvas_id TEXT, session_id TEXT, lasso TEXT, stroke_seqs TEXT,
   status TEXT CHECK (status IN ('queued','raster','classify','choose','rig','spawned','failed')),
@@ -654,14 +679,22 @@ Walk cycles can be reviewed without spending money: `scripts/vlm_accuracy.py --f
 
 World endpoints under `/api/canvases`, world event history, job choices and Socket.IO all require a signed-in account with world access. The same guard applies to the shared world and private worlds. Socket.IO connection errors carry the standard error object in `data`.
 
+- `stroke:add`, `stroke:new` and chunk stroke records include a `kind` of `ink`, `marks` or `fill`. An omitted input kind defaults to `ink`.
+
+- `stroke:edit {canvasId, clientId, hidden, seqs?, strokeIds?}` applies a visibility change to the session's static ink, including every piece of the same gesture, and returns `{ok, changes, skipped}`. `skipped` is true when any of those pieces was left alone because ALIVE holds it or it has a fate. `stroke:visibility {changes}` delivers the same changes to affected chunks. Each change carries `seq, editId, hidden, cx, cy`.
+- Chunk reads contain session-specific `ownSeqs` for the returned strokes and the latest `visibility` of edited strokes regardless of `afterSeq`. The author's other sockets also receive `stroke:owned {canvasId, seq, cx, cy}`.
+
 | Dir | Event | Payload | Rate |
 |---|---|---|---|
 | c→s | `viewport:set` | `{canvasId, chunks:[[cx,cy]…]}` ≤ 12 | ≤ 4/s |
-| c→s | `stroke:add` | `{canvasId, clientId, color, width, points}` (ack `{ok, seq}`) | ≤ 30 / 10 s, editor |
+| c→s | `stroke:add` | `{canvasId, clientId, gestureId?, color, width, kind?, points}` (ack `{ok, seq}`) | ≤ 30 / 10 s, editor |
+| c→s | `stroke:edit` | `{canvasId, clientId, hidden, seqs?, strokeIds?}` ≤ 400 each (ack `{ok, changes, skipped}`; every piece of a touched gesture is edited) | shares `stroke:add`'s ≤ 30 / 10 s, editor with a session |
 | c→s | `entity:interact` | `{entityId, action:"pet"\|"push"\|"drag", to?}` | ≤ 5/s, role ≥ player, cursor ≤ 64 px from the entity |
 | c→s | `control:claim` / `control:release` | `{controllerId}` | click |
 | c→s | `control:input` | `{ax, ay}` ∈ [−1, 1] | 20/s while leased |
 | s→c | `stroke:new`, `stroke:fate` | stroke / `{seqs[], fate, entityId?}` | chunk room |
+| s→c | `stroke:visibility` | `{changes:[{seq, editId, hidden, cx, cy}]}` | chunk room |
+| s→c | `stroke:owned` | `{canvasId, seq, cx, cy}` | the author session's other sockets |
 | s→c | `alive:goo` / `alive:progress` / `alive:choose` / `alive:failed` | §4 | |
 | s→c | `alive:parts` | §4a, prepared image, parts and pivots | author session only |
 | s→c | `world:snapshot` / `world:delta` / `world:event` | §7 | |
@@ -860,7 +893,7 @@ forms in RU and one/other in EN; the table shows the RU one/few/many endings.
 ## 12. Acceptance scenarios (two browser clients; once in RU and once in EN)
 
 `web/e2e/scenarios.spec.js`, `web/e2e/generated.spec.js` and `web/e2e/private.spec.js` (`npm run e2e`) automate
-parts of 1, 5, 6, 8, 9, 14 and 17 (with a lower quota for 9), and automate 18 and 19. The rest are walked by hand or covered by unit tests. What was last walked,
+parts of 1, 5, 6, 8, 9, 14 and 17 (with a lower quota for 9), `web/e2e/private.spec.js` automates 18, `web/e2e/scenarios.spec.js` with `web/e2e/drawing-tools.spec.js` automate 19 and 20, and `web/e2e/generated.spec.js` automates 21. The rest are walked by hand or covered by unit tests. What was last walked,
 and what wasn't: [`reports/scenario-run.md`](reports/scenario-run.md) and [`status.md`](status.md).
 
 1. A user opens `/w`, signs in by e-mail, and lands near activity. They pan and zoom across a big world, draw a cow, a pond and an apple tree, and press **ОЖИВИ** (or **ALIVE** in EN) on each. Both clients see the goo and then the objects, with name tags in each client's own language.
@@ -896,7 +929,15 @@ and what wasn't: [`reports/scenario-run.md`](reports/scenario-run.md) and [`stat
     sends their open page to `/w` at once. The host renames the world; the guest's leave and
     the host's delete each ask first, and cancel changes nothing. Deleting sends a viewer on
     the world's page to `/w`, and the world answers 404.
-19. Content moderation: a refused drawing and a refused description both show
+19. Erase, undo and redo: an editor draws across a chunk border, undoes, redoes, erases, and
+    restores their ink. Erasing one side of a line that crosses a chunk border erases the whole line. A second browser sees each change, keeps its own ink and sees the saved
+    visibility after reload. Undoing ink that has since come alive changes nothing, and the
+    player is told why (`tool.editSkipped`) in their own language.
+20. Shapes, patterns and fill: an editor draws a line, a Shift-constrained square and a
+    Shift-constrained circle; both clients render the outlines, including the parts across a
+    chunk border. The paint bucket stays inside a closed outline, and dashed and dotted lines
+    keep their gaps after reload.
+21. Content moderation: a refused drawing and a refused description both show
     «Не могу это сгенерировать» / “I can’t generate this”. A third strike blocks
     world access and disconnects both signed-in sessions of the same account,
     including one viewing a private world.

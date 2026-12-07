@@ -15,7 +15,7 @@ from app.auth.world import require_world_access
 from app.config import GameConfig, Settings
 from app.errors import AppError, validation_error
 from app.i18n import pick_locale
-from app.models import StrokeIn, ViewportIn, chunk_of
+from app.models import StrokeEditIn, StrokeIn, ViewportIn, chunk_of
 from app.realtime.control import Control
 from app.realtime.ratelimit import SlidingWindow
 from app.realtime.rooms import Rooms, room, session_room
@@ -37,6 +37,7 @@ class Realtime:
         self, settings: Settings, config: GameConfig, get_repo: Callable[[], Repository]
     ) -> None:
         self.settings = settings
+        self.config = config
         self.get_repo = get_repo
         self.now_ms: Callable[[], int] = now_ms
         self.chunk_size: int = config.limits["world"]["chunk_size"]
@@ -59,10 +60,12 @@ class Realtime:
         self.cursors_meta: dict[str, tuple[int, str, bool]] = {}  # sid → (n, color, owner)
         self.cursor_sent: dict[str, float] = {}
         self.sim: Any = None  # the SimBridge, once started
+        self.stroke_locked: Callable[[str, int], bool] = lambda _canvas, _seq: False
         self.sio.on("connect", self.connect)
         self.sio.on("viewport:set", self.viewport)
         self.sio.on("world:clock", self.clock)
         self.sio.on("stroke:add", self.add)
+        self.sio.on("stroke:edit", self.acked("Stroke edit", self.edit))
         self.sio.on("disconnect", self.disconnect)
         self.sio.on("cursor:move", self.quiet(self.cursor))
         self.control = Control(self, config.limits)
@@ -150,6 +153,14 @@ class Realtime:
             try:
                 await self.sio.emit("world:banned", notice, to=sid)
             finally:
+                await self.sio.disconnect(sid)
+
+    async def replace_canvas(self, old_id: str, next_id: str) -> None:
+        """Redirect active viewers when a private canvas is restored into a fresh replacement."""
+        for sid, (watched, _) in list(self.rooms.viewports.items()):
+            if watched == old_id:
+                await self._revoke_if_held(sid, old_id)
+                await self.sio.emit("canvas:replaced", {"canvasId": old_id, "nextId": next_id}, to=sid)
                 await self.sio.disconnect(sid)
 
     async def frozen(self, canvas_id: str, frozen: bool) -> None:
@@ -290,7 +301,10 @@ class Realtime:
             if not self.stroke_limit.consume(sid):
                 raise AppError("RATE_LIMITED")
             self.require_role(sid, canvas_id, "editor")
-            canvas = self.get_repo().get_canvas(canvas_id)
+            repo = self.get_repo()
+            canvas = repo.get_canvas(canvas_id)
+            from app.repo.canvases import now_ms
+            repo.check_draft_editable(canvas_id, now_ms(), self.config.limits["places"])
             bounds = (canvas["bounds_w"], canvas["bounds_h"])
             stroke = StrokeIn.model_validate(
                 data,
@@ -304,8 +318,9 @@ class Realtime:
             assert chunk is not None  # checked by StrokeIn
             async with self.write_lock:
                 self.require_account(sid)
+                session_id = self.sessions.get(sid)
                 saved, inserted = self.get_repo().insert_stroke(
-                    stroke, chunk, self.sessions.get(sid)
+                    stroke, chunk, session_id
                 )
                 # The transaction has committed before any network await.
                 if inserted:
@@ -315,9 +330,36 @@ class Realtime:
                         room=room(canvas_id, (saved["cx"], saved["cy"])),
                         skip_sid=sid,
                     )
+                    if session_id:
+                        await self.sio.emit(
+                            "stroke:owned", {"canvasId": canvas_id, "seq": saved["seq"], "cx": saved["cx"], "cy": saved["cy"]},
+                            room=session_room(session_id), skip_sid=sid,
+                        )
             return {"ok": True, "seq": saved["seq"], "cx": saved["cx"], "cy": saved["cy"]}
 
         return await self.guarded(sid, "Stroke submission", handle)
+
+    async def edit(self, sid: str, data: Any) -> dict[str, Any]:
+        self.check_size(data)
+        edit = StrokeEditIn.model_validate(data)
+        canvas_id = self.rooms.canvas_of(sid)
+        if canvas_id != edit.canvas_id:
+            raise AppError("NOT_JOINED")
+        self.require_role(sid, canvas_id, "editor")
+        session_id = self.sessions.get(sid)
+        if not session_id:
+            raise AppError("FORBIDDEN_ROLE")
+        if not self.stroke_limit.consume(sid):
+            raise AppError("RATE_LIMITED")
+        from app.repo.canvases import now_ms
+        self.get_repo().check_draft_editable(canvas_id, now_ms(), self.config.limits["places"])
+        async with self.write_lock:
+            changes, skipped = self.get_repo().edit_strokes(
+                edit, session_id, lambda seq: self.stroke_locked(canvas_id, seq)
+            )
+            rooms = sorted({room(canvas_id, (change["cx"], change["cy"])) for change in changes})
+            await self.emit("stroke:visibility", {"changes": changes}, rooms)
+        return {"ok": True, "changes": changes, "skipped": skipped}
 
     CURSOR_COLORS = ("#e11d48", "#2563eb", "#059669", "#d97706", "#7c3aed", "#db2777", "#0891b2", "#65a30d")
     CURSOR_INTERVAL_S = 0.04  # the client sends at most every 50 ms

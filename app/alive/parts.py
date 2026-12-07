@@ -238,9 +238,13 @@ def split(cutout: Cutout, parts: dict[str, Any], pad: int, box_px: Any,
     """Body strokes and part strokes, in world coordinates, with each part's pivot.
     A walker also gets the legs the VLM missed (hanging_legs)."""
     assert cutout.strokes is not None
+    fills = [stroke for stroke in cutout.strokes if stroke.get("kind") == "fill"]
+    ink = [stroke for stroke in cutout.strokes if stroke.get("kind") != "fill"]
+    if not ink:
+        return Split(fills, [])
     step = STEP_PX / cutout.scale  # world units
     prepared = []
-    for chain in chains(cutout.strokes):
+    for chain in chains(ink):
         points: list[list[float]] = []
         for k, piece in enumerate(chain):
             dense = curve(piece["points"], step)
@@ -324,6 +328,9 @@ def split(cutout: Cutout, parts: dict[str, Any], pad: int, box_px: Any,
     legs = sorted((p for p in result if p.kind == "legs"), key=lambda p: p.pivot[0])
     for n, leg in enumerate(legs):
         leg.index = n
+    if fills:
+        body.extend(fills)
+        body.sort(key=lambda stroke: stroke.get("seq", 0))
     return Split(body, result)
 
 
@@ -471,6 +478,7 @@ def split_named(cutout: Cutout, parts: list[Any]) -> dict[str, list[Stroke]]:
 
     Wheels take whole logical strokes contained mostly in their ellipse. Other
     parts use sampled rectangular regions; adjacent pieces share their junction.
+    A part that owns a whole stroke takes no fragments of other strokes.
     """
     w, h = cutout.image.size
     found = [Region(p.id, i, p.box[0]*w, p.box[1]*h,
@@ -478,7 +486,28 @@ def split_named(cutout: Cutout, parts: list[Any]) -> dict[str, list[Stroke]]:
     wheels = [r for r in found if getattr(parts[r.index], 'kind', None) == 'wheel']
     others = [r for r in found if r not in wheels]
     result = {'body': [], **{p.id: [] for p in parts}}
-    for chain in chains(cutout.strokes or []):
+    strokes = cutout.strokes or []
+    fills = [stroke for stroke in strokes if stroke.get("kind") == "fill"]
+
+    def adopt(points, labels, any_runs=False):
+        """A single joint part owning at least 60% of a stroke's arc length takes all of
+        it: a limb drawn in one stroke keeps its short attachment stub even when the
+        model's box starts below the shoulder. This never joins two parts. Only one
+        transition from the body is accepted unless the other owners were excluded."""
+        owners = {label for label in labels if label != -1}
+        if len(owners) != 1 or -1 not in labels or (not any_runs and len(runs(labels)) != 2):
+            return labels
+        owner = owners.pop()
+        total = sum(math.dist(a[:2], b[:2]) for a, b in zip(points, points[1:]))
+        owned = sum(math.dist(points[i][:2], points[i+1][:2])
+                    for label, start, end in runs(labels) if label == owner
+                    for i in range(start, end))
+        if getattr(parts[owner], 'pivot_type', None) == 'joint' and owned >= 0.6 * total:
+            return [owner] * len(labels)
+        return labels
+
+    labeled = []
+    for chain in chains([stroke for stroke in strokes if stroke.get("kind") != "fill"]):
         sampled = [(stroke, curve(stroke['points'], STEP_PX / cutout.scale)) for stroke in chain]
         logical = ([p for i, (_, points) in enumerate(sampled) for p in (points if i == 0 else points[1:])]
                    if wheels else [])
@@ -492,26 +521,38 @@ def split_named(cutout: Cutout, parts: list[Any]) -> dict[str, list[Stroke]]:
                 fx,fy = (x-cutout.x)*cutout.scale,(y-cutout.y)*cutout.scale
                 inside = [r for r in others if r.contains(fx,fy)]
                 labels.append(min(inside,key=lambda r:r.closeness(fx,fy)).index if inside else -1)
-            labels = smooth(labels)
-            # A limb drawn in one stroke keeps its short attachment stub even when
-            # the model's box starts below the shoulder. This never joins two parts.
-            stretches = runs(labels)
-            if len(stretches) == 2 and -1 in labels:
-                owner = next(label for label in labels if label != -1)
-                total = sum(math.dist(a[:2], b[:2]) for a, b in zip(points, points[1:]))
-                owned = sum(math.dist(points[i][:2], points[i+1][:2])
-                            for label, start, end in stretches if label == owner
-                            for i in range(start, end))
-                if (getattr(parts[owner], 'pivot_type', None) == 'joint'
-                        and owned >= 0.6 * total):
-                    labels = [owner] * len(labels)
-            if len(set(labels)) == 1:
-                owner = 'body' if labels[0] == -1 else parts[labels[0]].id
-                result[owner].append(stroke)
-                continue
-            for label,start,end in runs(labels):
-                owner = 'body' if label == -1 else parts[label].id
-                piece = points[start:min(len(points),end+2)]
-                if len(piece) >= 2:
-                    result[owner].append({**stroke, 'points': piece, 'dense': True})
+            labeled.append((stroke, points, adopt(points, smooth(labels))))
+    # A part that owns a whole stroke of its own was drawn separately. Its box
+    # only grazes other strokes (a stick figure's arm box edge lies on the torso,
+    # its corner on the head), so it takes no fragments of them.
+    whole = {labels[0] for _, _, labels in labeled if len(set(labels)) == 1 and labels[0] != -1}
+    for stroke, points, labels in labeled:
+        if len(set(labels)) > 1 and whole:
+            labels = adopt(points, [-1 if label in whole else label for label in labels],
+                       any_runs=True)
+        if len(set(labels)) == 1:
+            owner = 'body' if labels[0] == -1 else parts[labels[0]].id
+            result[owner].append(stroke)
+            continue
+        for label,start,end in runs(labels):
+            owner = 'body' if label == -1 else parts[label].id
+            piece = points[start:min(len(points),end+2)]
+            if len(piece) >= 2:
+                result[owner].append({**stroke, 'points': piece, 'dense': True})
+    for stroke in fills:
+        grouped: dict[str, list] = {}
+        points = stroke["points"]
+        for a, b in zip(points[::2], points[1::2]):
+            fx, fy = to_frame(cutout, 0, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+            matches = [r for r in others if r.contains(fx, fy)]
+            for wheel in wheels:
+                if all(wheel.in_circle(*to_frame(cutout, 0, x, y)) for x in (a[0], b[0]) for y in (a[1], b[1])):
+                    matches.append(wheel)
+            owner = parts[min(matches, key=lambda r: r.closeness(fx, fy)).index].id if matches else "body"
+            grouped.setdefault(owner, []).extend((a, b))
+        for owner, rectangles in grouped.items():
+            result[owner].append({**stroke, "points": rectangles})
+    if fills:
+        for layer in result.values():
+            layer.sort(key=lambda stroke: stroke.get("seq", 0))
     return result

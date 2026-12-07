@@ -154,8 +154,9 @@ The optional description next to ALIVE invokes choreography v1 (spec §4a). It u
 same `VLM_API_KEY`, `VLM_PROXY_URL` and daily budget as classification;
 `config/vlm.yaml` sets generation output tokens and performance limits.
 `moderation.md` v1 defines the shared policy. The description is screened first
-via a text-only verdict. `parts.md` v5 checks the image and identifies geometry.
-After atlas preparation, `generate.md` v4 plans motion from the description and fixed geometry.
+via a text-only verdict. `parts.md` v5 checks the image and identifies geometry from
+the image alone. After preparing the actual layers/pivots, `generate.md` v4 plans
+motion from the description and fixed geometry only.
 `motion_model` / `motion_fallback_model` optionally select a separate text LLM;
 otherwise the vision models are used. All three stages share one job deadline and budget.
 Part identification uses `drawing_parts_v2` / `version:2` with explicit
@@ -203,7 +204,7 @@ a separate budgeted check; the fake provider makes no network calls.
 
 Set `moderation.strike_limit` (default 3) and `moderation.ban_days` (default 7)
 in `config/limits.yaml`. The app reads these on startup. A new ban records a
-specific expiry timestamp. Schema migration 4 → 5 creates `world_moderation`
+specific expiry timestamp. Schema migration 6 → 7 creates `world_moderation`
 on the first start. An unsafe drawing is removed from the canvas by recording
 `destroyed` fates. Refused descriptions and motion plans leave the drawing visible.
 The ordinary manual type grid still works when the model is unavailable.

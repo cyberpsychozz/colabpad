@@ -53,7 +53,10 @@ def select_strokes(
     for cy in rows:
         for cx in columns:
             fates = {f["seq"]: f["fate"] for f in repo.chunk_fates(canvas["id"], cx, cy)}
+            hidden = {v["seq"] for v in repo.chunk_visibility(canvas["id"], cx, cy) if v["hidden"]}
             for stroke in repo.chunk_strokes(canvas["id"], cx, cy):
+                if stroke["seq"] in hidden:
+                    continue
                 points = stroke["points"]
                 hits = sum(inside(x, y, polygon) for x, y, _ in points)
                 if hits < alive["inside_ratio"] * len(points):

@@ -61,7 +61,7 @@ made the production database refuse to start, and wiping it would lose every str
   can't charge it. Its place is the empty `parent_inv_id`;
 - everything else is untouched. Active Plus subscriptions stay active until their period ends.
 
-Later migrations add private-world soft deletion (3 → 4) and account moderation (4 → 5).
+Later migrations add private-world soft deletion (3 → 4), stroke geometry (4 → 5, 5 → 6) and account moderation (6 → 7).
 A version 2 database goes through all three in one start. See spec §5.
 
 ## Still to do (for the human)

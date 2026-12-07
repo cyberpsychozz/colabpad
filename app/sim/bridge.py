@@ -385,7 +385,7 @@ class SimBridge:
             for cx in range(max(0, int((x - radius) // size)), int((x + radius) // size) + 1):
                 strokes = repo.chunk_strokes(canvas, cx, cy)
                 static = repo.static_seqs(canvas, [s["seq"] for s in strokes])
-                hit += [s for s in strokes if s["seq"] in static and reaches(s["points"], x, y, radius)]
+                hit += [s for s in strokes if s["seq"] in static and reaches(s["points"], x, y, radius, s["kind"])]
         if not hit:
             return
         seqs = [s["seq"] for s in hit]
@@ -418,10 +418,15 @@ class SimBridge:
             logger.warning("Simulation ticks fit their budget again; running at %s Hz", self.hz)
 
 
-def reaches(points: list[list[float]], x: float, y: float, radius: float) -> bool:
-    """Does a circle touch a polyline? (Distance from the centre to the nearest segment.)"""
+def reaches(points: list[list[float]], x: float, y: float, radius: float, kind: str = "ink") -> bool:
+    """Does a circle touch a stroke?"""
     r2 = radius * radius
-    for (ax, ay, *_), (bx, by, *_) in zip(points, points[1:] or points):
+    pairs = zip(points, points[1:] or points) if kind == "ink" else zip(points[::2], points[1::2])
+    for (ax, ay, *_), (bx, by, *_) in pairs:
+        if kind == "fill":
+            if (min(max(x, ax), bx) - x) ** 2 + (min(max(y, ay), by) - y) ** 2 <= r2:
+                return True
+            continue
         dx, dy = bx - ax, by - ay
         length2 = dx * dx + dy * dy
         t = 0.0 if length2 == 0 else min(1.0, max(0.0, ((x - ax) * dx + (y - ay) * dy) / length2))

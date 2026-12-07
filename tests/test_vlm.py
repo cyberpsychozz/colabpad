@@ -210,3 +210,24 @@ def test_postprocess_rejects_unsafe_and_multiple() -> None:
         with pytest.raises(AppError) as error:
             classify(changes)
         assert error.value.code == code
+
+
+@pytest.mark.parametrize("operation", ["classify", "parts"])
+def test_truncated_reply_is_logged_as_truncation_not_invalid_json(operation, caplog) -> None:
+    # Locally the log showed "invalid JSON at line 3, column 3": the reply stopped
+    # after its first property because the output-token limit was reached.
+    def handler(request, body, n):
+        response = reply('{\n  "type": "person",\n  ')
+        data = json.loads(response.content)
+        data["choices"][0]["finish_reason"] = "length"
+        data["usage"].update(completion_tokens=700, completion_tokens_details={"reasoning_tokens": 690})
+        return httpx.Response(200, json=data)
+
+    vlm, _, models = adapter(handler)
+    call = vlm.classify(b"png") if operation == "classify" else vlm.identify_parts(b"png")
+    with pytest.raises(VlmError) as raised, caplog.at_level("WARNING"):
+        asyncio.run(call)
+    assert "truncated at the output-token limit" in raised.value.reason
+    assert "reasoning 690 of 700" in raised.value.reason
+    assert "invalid JSON" not in caplog.text
+    assert len(models) == 1 + CONFIG["retries"] + 1

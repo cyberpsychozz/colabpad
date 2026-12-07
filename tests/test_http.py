@@ -20,6 +20,7 @@ def test_canvas_and_chunk_contract(
     world = client.get("/api/canvases/world").json()
     assert set(world) == {
         "id", "kind", "title", "role", "owner", "frozen", "bounds", "spawn", "limits", "palette",
+        "placeWorld", "placeOrigin",
     }  # fmt: skip
     assert world["kind"] == "world" and world["role"] == "editor" and not world["frozen"]
     assert world["bounds"] == {"w": 19456, "h": 11264}
@@ -29,7 +30,7 @@ def test_canvas_and_chunk_contract(
 
     empty = client.get("/api/canvases/world/chunks/0/0").json()
     assert empty == {
-        "strokes": [], "fates": [], "entities": [], "fossils": [], "lastSeq": 0, "tick": 0,
+        "strokes": [], "fates": [], "entities": [], "fossils": [], "ownSeqs": [], "visibility": [], "lastSeq": 0, "tick": 0,
     }  # fmt: skip
     for _ in range(3):
         add_stroke()
@@ -38,7 +39,7 @@ def test_canvas_and_chunk_contract(
     chunk = client.get("/api/canvases/world/chunks/0/0?afterSeq=1").json()
     assert [s["seq"] for s in chunk["strokes"]] == [2, 3]
     assert set(chunk["strokes"][0]) == {
-        "seq", "color", "width", "points", "cx", "cy", "createdAt",
+        "seq", "color", "width", "kind", "points", "cx", "cy", "createdAt",
     }  # fmt: skip
     assert chunk["fates"] == [{"seq": 2, "fate": "destroyed", "entityId": None}]
     # lastSeq is the canvas-wide watermark, not the chunk's own maximum.

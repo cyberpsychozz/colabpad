@@ -49,6 +49,25 @@ control:
 worlds:
   max_private: 5
   max_members: 50
+places:
+  bounds_w: 3072
+  bounds_h: 2048
+  max_cloned_free: 1
+  max_cloned_plus: 5
+  max_unpublished_free: 3
+  max_unpublished_plus: 7
+  monthly_publish_free: 3
+  monthly_publish_plus: 7
+  remoderation_reports: 5
+  publish_rate: 10/3600
+  clone_rate: 15/600
+  report_rate: 15/3600
+  max_strokes: 5000
+  max_entities: 200
+  preview_w: 480
+  preview_h: 300
+  max_manual_backups: 5
+  publish_cooldown_s: 7200  # 2 hours between submissions of the same world
 auth:
   code_ttl_min: 15
   code_rate: 3/600     # codes mailed per address
@@ -57,3 +76,5 @@ retention_days:
   alive_job: 30
   sprite_after_death: 7
   world_event: 90
+  manual_backup: 30
+  daily_backup: 2

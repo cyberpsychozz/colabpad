@@ -9,8 +9,8 @@ const BACKOFF = [1000, 2000, 4000];
 
 export class WorldSync {
   constructor({ canvasId, store, onState, onError, onChange = () => {}, onEvent = () => {}, onChunk = () => {},
-    onClock = () => {}, transport, fetchChunk = getChunk, sleep = wait }) {
-    Object.assign(this, { canvasId, store, onState, onError, onChange, onEvent, onChunk, onClock, fetchChunk, sleep });
+    onClock = () => {}, onEditSkipped = () => {}, transport, fetchChunk = getChunk, sleep = wait }) {
+    Object.assign(this, { canvasId, store, onState, onError, onChange, onEvent, onChunk, onClock, onEditSkipped, fetchChunk, sleep });
     this.socket = transport || io({ autoConnect: false });
     this.outbox = [];
     this.wanted = [];
@@ -36,12 +36,18 @@ export class WorldSync {
     this.socket.on('stroke:new', stroke => {
       if (!this.stopped && this.store.addStroke(stroke)) this.onChange();
     });
+    this.socket.on('stroke:owned', stroke => {
+      if (!this.stopped && stroke.canvasId === this.canvasId) this.store.markOwn(stroke);
+    });
+    this.socket.on('stroke:visibility', ({ changes }) => {
+      if (!this.stopped) this.applyVisibility(changes);
+    });
     this.socket.on('stroke:fate', ({ seqs, fate, entityId }) => {
       if (!this.stopped && this.store.applyFate(seqs, fate, entityId)) this.onChange();
     });
     for (const name of ['alive:goo', 'alive:progress', 'alive:parts', 'alive:choose', 'alive:failed', 'world:event',
       'world:snapshot', 'world:delta', 'control:granted', 'control:revoked', 'canvas:frozen',
-      'canvas:kicked', 'canvas:role', 'cursor:move', 'cursor:leave', 'world:banned']) {
+      'canvas:kicked', 'canvas:replaced', 'canvas:role', 'cursor:move', 'cursor:leave', 'world:banned']) {
       this.socket.on(name, data => { if (!this.stopped) this.onEvent(name, data); });
     }
   }
@@ -138,6 +144,38 @@ export class WorldSync {
     this.flush();
   }
 
+  // The unsent pieces of the drag a piece came from (the server does the same for sent ones).
+  gesturePieces(clientId) {
+    const gestureId = this.outbox.find(item => item.clientId === clientId)?.gestureId;
+    if (!gestureId) return [clientId];
+    return this.outbox.filter(item => item.points && item.gestureId === gestureId).map(item => item.clientId);
+  }
+
+  edit({ seqs = [], strokeIds = [], hidden }) {
+    strokeIds = [...new Set(strokeIds.flatMap(id => this.gesturePieces(id)))];
+    for (let i = 0; i < Math.max(seqs.length, strokeIds.length); i += 200) {
+      this.enqueue({ clientId: crypto.randomUUID(), canvasId: this.canvasId,
+        seqs: seqs.slice(i, i + 200), strokeIds: strokeIds.slice(i, i + 200), hidden });
+    }
+  }
+
+  applyVisibility(changes) {
+    let changed = false;
+    for (const change of changes) changed = this.store.applyVisibility(change) || changed;
+    if (changed) this.onChange();
+  }
+
+  pendingStrokes() {
+    const hidden = new Set();
+    for (const edit of this.outbox) {
+      for (const id of edit.strokeIds ?? []) {
+        if (edit.hidden) hidden.add(id);
+        else hidden.delete(id);
+      }
+    }
+    return this.outbox.filter(item => item.points && !hidden.has(item.clientId));
+  }
+
   async flush() {
     if (this.busy || !this.ready || this.stopped) return;
     this.busy = true;
@@ -146,10 +184,18 @@ export class WorldSync {
       while (this.ready && this.socket.connected && this.outbox.length && !this.stopped) {
         const stroke = this.outbox[0];
         try {
-          const reply = await this.ack('stroke:add', stroke);
+          const adding = !!stroke.points;
+          const reply = await this.ack(adding ? 'stroke:add' : 'stroke:edit', stroke);
           if (this.stopped) return;
           if (reply.ok) {
-            this.store.addStroke({ ...stroke, seq: reply.seq, cx: reply.cx, cy: reply.cy, createdAt: Date.now() });
+            if (adding) {
+              this.store.markOwn(reply);
+              this.store.addStroke({ ...stroke, seq: reply.seq, cx: reply.cx, cy: reply.cy, createdAt: Date.now() });
+            } else {
+              this.applyVisibility(reply.changes);
+              // The server skips ink that ALIVE has locked or already used.
+              if (reply.skipped) this.onEditSkipped();
+            }
             this.outbox.shift(); failures = 0; this.state(); this.onChange();
             continue;
           }

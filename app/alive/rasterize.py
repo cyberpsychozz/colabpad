@@ -24,6 +24,16 @@ def render_stroke(canvas: skia.Canvas, stroke: Stroke) -> None:
     if not points:
         return
     paint = skia.Paint(AntiAlias=True, Color=_color(stroke["color"]))
+    if stroke.get("kind") == "fill":
+        path = skia.Path()
+        for (x0, y0, _), (x1, y1, _) in zip(points[::2], points[1::2]):
+            path.addRect(skia.Rect.MakeLTRB(x0, y0, x1, y1))
+        canvas.drawPath(path, paint)
+        return
+    if stroke.get("kind") == "marks":
+        for a, b in zip(points[::2], points[1::2]):
+            render_stroke(canvas, {**stroke, "kind": "ink", "points": [a, b]})
+        return
     first_x, first_y, first_pressure = points[0]
     if all(p[0] == first_x and p[1] == first_y for p in points):
         paint.setStyle(skia.Paint.kFill_Style)
@@ -121,10 +131,19 @@ def rasterize(strokes: list[Stroke], long_side: int = 512, pad: int = 8) -> Cuto
     trimmed = pixels[top:bottom, left:right]
     out = np.zeros((trimmed.shape[0] + 2 * pad, trimmed.shape[1] + 2 * pad, 4), dtype=np.uint8)
     out[pad:-pad, pad:-pad] = trimmed
+    rig_strokes = [
+        piece
+        for stroke in strokes
+        for piece in (
+            [{**stroke, "kind": "ink", "points": stroke["points"][i:i + 2]}
+             for i in range(0, len(stroke["points"]), 2)]
+            if stroke.get("kind") == "marks" else [stroke]
+        )
+    ]
     return Cutout(
         Image.fromarray(out, "RGBA"),
         x0 + (left - pad) / scale,
         y0 + (top - pad) / scale,
         scale,
-        strokes,
+        rig_strokes,
     )

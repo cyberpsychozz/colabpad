@@ -123,6 +123,81 @@ test('two clients draw together; ALIVE shows goo to both and, with the VLM down,
   await a.context.close(); await b.context.close();
 });
 
+test('eraser and undo/redo update both clients and preserve the other author’s ink', async ({ browser }, info) => {
+  const place = { x: 10240, y: 5632 };
+  const a = await client(browser, 'en-US', place), b = await client(browser, 'ru-RU', place);
+  await stroke(b, [[10190, 5690], [10290, 5690]]);
+  await stroke(a, [[10150, 5660], [10330, 5660]]);
+  const bothParts = async expected => {
+    for (const c of [a, b]) {
+      await expect.poll(async () => (await inkAt(c, 10190, 5660)) > 0).toBe(expected);
+      await expect.poll(async () => (await inkAt(c, 10290, 5660)) > 0).toBe(expected);
+    }
+  };
+  await bothParts(true);
+  await a.page.keyboard.press('Control+z');
+  await bothParts(false);
+  await a.page.keyboard.press('Control+y');
+  await bothParts(true);
+  await a.page.getByRole('button', { name: 'Stroke eraser' }).click();
+  await stroke(a, [[10190, 5700], [10190, 5660], [10290, 5660], [10290, 5700]]);
+  await bothParts(false);
+  await expect.poll(() => inkAt(a, 10260, 5690)).toBeGreaterThan(0);
+  await a.page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await bothParts(true);
+  await a.page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await bothParts(false);
+  await b.page.reload();
+  await expect(b.page.getByText('На связи')).toBeVisible();
+  await expect.poll(() => inkAt(b, 10260, 5690)).toBeGreaterThan(0);
+  await expect.poll(() => inkAt(b, 10290, 5660)).toBe(0);
+  await info.attach('editor en', { body: await a.page.screenshot(), contentType: 'image/png' });
+  await info.attach('editor ru', { body: await b.page.screenshot(), contentType: 'image/png' });
+  await a.context.close(); await b.context.close();
+});
+
+test('erasing one side of a line across a chunk border erases the whole line, and undo brings it all back', async ({ browser }) => {
+  // x = 10240 is the border between chunks 9 and 10: the line is saved as two pieces.
+  const place = { x: 10240, y: 7680 };
+  const a = await client(browser, 'en-US', place), b = await client(browser, 'ru-RU', place);
+  await draw(a, [[[10150, 7680], [10330, 7680]]]);
+  const sides = async expected => {
+    for (const c of [a, b]) {
+      await expect.poll(async () => (await inkAt(c, 10190, 7680)) > 0).toBe(expected);
+      await expect.poll(async () => (await inkAt(c, 10290, 7680)) > 0).toBe(expected);
+    }
+  };
+  await sides(true);
+  await a.page.getByRole('button', { name: 'Stroke eraser' }).click();
+  await stroke(a, [[10290, 7660], [10290, 7700]]);  // only the right-hand piece
+  await sides(false);
+  await b.page.reload();
+  await expect(b.page.getByText('На связи')).toBeVisible();
+  await sides(false);
+  await a.page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await sides(true);
+  await a.context.close(); await b.context.close();
+});
+
+test('undoing ink that has come alive tells the player why nothing changed, in both languages', async ({ browser }) => {
+  const place = { x: 12288, y: 6656 };
+  const a = await client(browser, 'en-US', place), b = await client(browser, 'ru-RU', place);
+  for (const [c, x, undo, message] of [
+    [a, 12188, 'Undo', "Some lines didn't change: they are coming alive or already alive."],
+    [b, 12388, 'Отменить', 'Часть линий не изменилась: они оживают или уже ожили.'],
+  ]) {
+    await draw(c, [ring(x, 6656, 25, 25)]);
+    const { response } = await bringToLife(c, ring(x, 6656, 45, 45), /(Living scribble|Живая каракуля)/);
+    expect(response.status()).toBe(202);
+    await c.page.getByRole('button', { name: undo, exact: true }).click();
+    await expect(c.page.locator('.toast').filter({ hasText: message })).toBeVisible();
+    // The ink stays consumed: the drawing is alive, not hidden.
+    const chunk = await (await c.page.request.get(`/api/canvases/world/chunks/${Math.floor(x / 1024)}/6`)).json();
+    expect(chunk.visibility).toEqual([]);
+  }
+  await a.context.close(); await b.context.close();
+});
+
 test('the fourth ALIVE says the free daily quota ran out and offers the Plus quota', async ({ browser }) => {
   // The e2e config gives each free account three revivals per day.
   const place = { x: 4608, y: 2560 };
