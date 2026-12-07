@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from deploy.backup import backup, mirror_sprites
+from tests.accounts import browser, sign_in
 from tests.conftest import private_canvas, stroke_in
 
 
@@ -36,14 +37,17 @@ def test_fifty_rooms_and_ten_collaborators(
     client: TestClient, application: FastAPI
 ) -> None:
     repo = application.state.repo
+    sign_in(application, client)
     ids = [private_canvas(repo) for _ in range(50)]
     with ExitStack() as stack:
         sockets = []
         for i in range(59):
+            viewer = browser(application)
+            sign_in(application, viewer)
             ws = stack.enter_context(
                 client.websocket_connect(
                     "/socket.io/?EIO=4&transport=websocket",
-                    headers={"Upgrade": "websocket"},
+                    headers={"Upgrade": "websocket", "Cookie": f"cp_session={viewer.cookies['cp_session']}"},
                 )
             )
             assert ws.receive_text().startswith("0")
@@ -86,6 +90,7 @@ def test_five_thousand_strokes_in_a_chunk_and_online_backup(
     client: TestClient, application: FastAPI, tmp_path: Path
 ) -> None:
     repo = application.state.repo
+    sign_in(application, client)
     for i in range(5000):
         points = [[(i + j) % 1000, (i * 7 + j) % 1000, 0.5] for j in range(12)]
         repo.insert_stroke(stroke_in(width=3, points=points), (0, 0))

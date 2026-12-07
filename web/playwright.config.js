@@ -1,7 +1,7 @@
 // End-to-end scenarios from docs/spec.md §12, in two browser clients (npm run e2e).
 //
 // The real server runs on a throwaway database and a copy of config/ with test-sized
-// timings (a short fuse, a small anonymous quota, no pause between ALIVEs). Classification
+// timings (a short fuse, a small free quota, no pause between ALIVEs). Classification
 // is unavailable (the manual type grid); generation uses a deterministic fake provider.
 // Nothing costs money. The browser is installed Chrome, or E2E_CHROMIUM when specified.
 // Robokassa gets made-up test credentials; the scenarios stop the browser before it would
@@ -33,7 +33,7 @@ if (!process.env.E2E_DIR) {
     if (!from.test(text)) throw new Error(`e2e config: ${from} not found in ${name}`);
     writeFileSync(path, text.replace(from, to));
   };
-  edit('limits.yaml', /quota_per_day: \{anon: \d+/, 'quota_per_day: {anon: 2');
+  edit('limits.yaml', /quota_per_day: \{anon: 0, free: \d+/, 'quota_per_day: {anon: 0, free: 3');
   edit('limits.yaml', /min_interval_s: \d+/, 'min_interval_s: 0');
   edit('balance.yaml', /fuse_s: \d+/, 'fuse_s: 4');
   edit('billing.yaml', /result_ips:\r?\n/, 'result_ips:\n  - 127.0.0.1\n');

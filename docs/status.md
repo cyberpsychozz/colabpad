@@ -11,6 +11,11 @@ Test runs: [`reports/`](reports/).
 
 ## Not verified
 
+- Content moderation accuracy with the real provider (§4b), including short and
+  ambiguous drawings and RU/EN descriptions that mention prohibited subjects in
+  a neutral context. Tests use scripted verdicts. If the VLM is unavailable, the
+  ordinary manual chooser can animate an unverified drawing.
+
 - Real-provider text-directed animation quality (§4a). The implementation uses scripted
   provider responses in server and two-client browser tests; these do not establish
   semantic accuracy, part identification quality or generation latency with real models.

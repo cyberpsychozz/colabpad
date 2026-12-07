@@ -1,9 +1,9 @@
-"""ALIVE providers: classification, drawing parts, and text-only choreography.
+"""ALIVE providers: classification, moderation, drawing parts, and choreography.
 
 The model sits behind `Vlm`. `OpenRouterVlm` talks to an OpenRouter-compatible
 API; `FakeVlm` is the scripted stand-in for tests; `UnavailableVlm` is used when
 the flag is off or no key is configured. A failure is never a dead end: the
-ordinary classification caller turns VlmError into the manual type grid. Text
+ordinary classifier opens the manual type grid on technical failures. Text
 animation failures keep the original strokes and return an editable error.
 """
 
@@ -17,7 +17,9 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator,
+)
 
 from app.alive.choreography import DrawingParts, Motion, PartsError, validate_parts
 
@@ -72,7 +74,7 @@ class VlmResult(_Model):
     ) = None
     facing: Literal["left", "right"] = "right"
     multiple: bool = False
-    unsafe: bool = False
+    unsafe: StrictBool
     parts: Parts = Field(default_factory=Parts)
 
     @field_validator("diet", "role", "variant", mode="before")
@@ -80,6 +82,11 @@ class VlmResult(_Model):
     def null_string(cls, value: Any) -> Any:
         # Models sometimes spell null as a string.
         return None if value in ("null", "none", "") else value
+
+
+class ModerationVerdict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    unsafe: StrictBool
 
 
 class TruncatedReply(ValueError):
@@ -100,8 +107,11 @@ class Vlm(Protocol):
 
     generation_prompt_version: str
     parts_prompt_version: str
+    moderation_prompt_version: str
 
     async def classify(self, image_png: bytes) -> VlmResult: ...
+
+    async def description_is_unsafe(self, description: str) -> bool: ...
 
     async def identify_parts(self, image_png: bytes) -> DrawingParts: ...
 
@@ -112,6 +122,10 @@ class UnavailableVlm:
     prompt_version = "none"
     generation_prompt_version = "none"
     parts_prompt_version = "none"
+    moderation_prompt_version = "none"
+
+    async def description_is_unsafe(self, description: str) -> bool:
+        raise VlmError("VLM_UNAVAILABLE", "disabled or not configured")
 
     async def identify_parts(self, image_png: bytes) -> DrawingParts:
         raise VlmError("VLM_UNAVAILABLE", "disabled or not configured")
@@ -129,6 +143,7 @@ class FakeVlm:
     prompt_version = "fake"
     generation_prompt_version = "fake-1"
     parts_prompt_version = "fake-parts-1"
+    moderation_prompt_version = "fake-moderation-1"
 
     def _scripted(self, schema):
         reply = self.replies[min(self.calls, len(self.replies) - 1)]
@@ -150,9 +165,15 @@ class FakeVlm:
     async def animate(self, drawing: DrawingParts, description: str) -> Motion:
         return self._scripted(Motion)
 
-    def __init__(self, *replies: Any) -> None:
+    def __init__(self, *replies: Any, description_unsafe: bool | VlmError = False) -> None:
         self.replies = list(replies) or [VlmError("VLM_UNAVAILABLE", "nothing scripted")]
         self.calls = 0
+        self.description_unsafe = description_unsafe
+
+    async def description_is_unsafe(self, description: str) -> bool:
+        if isinstance(self.description_unsafe, VlmError):
+            raise self.description_unsafe
+        return self.description_unsafe
 
     async def classify(self, image_png: bytes) -> VlmResult:
         reply = self.replies[min(self.calls, len(self.replies) - 1)]
@@ -231,19 +252,24 @@ class OpenRouterVlm:
             api_key,
             budget,
         )
+        directory = Path(__file__).resolve().parents[2] / "prompts"
         self.prompt_version, self.prompt = prompt
         self.generation_prompt_version, self.generation_prompt = (
-            generation_prompt
-            or load_prompt(
-                Path(__file__).resolve().parents[2] / "prompts" / "generate.md"
-            )
+            generation_prompt or load_prompt(directory / "generate.md")
         )
-        self.parts_prompt_version, self.parts_prompt = load_prompt(
-            Path(__file__).resolve().parents[2] / "prompts" / "parts.md"
+        self.parts_prompt_version, self.parts_prompt = load_prompt(directory / "parts.md")
+        self.moderation_prompt_version, self.moderation_prompt = load_prompt(
+            directory / "moderation.md"
         )
 
     async def classify(self, image_png: bytes) -> VlmResult:
         return await self._operation(image_png=image_png)
+
+    async def description_is_unsafe(self, description: str) -> bool:
+        verdict = await self._operation(
+            operation="moderate_description", description=description
+        )
+        return verdict.unsafe
 
     async def identify_parts(self, image_png: bytes) -> DrawingParts:
         return await self._operation(image_png=image_png, operation="parts")
@@ -255,13 +281,13 @@ class OpenRouterVlm:
         self,
         *,
         image_png: bytes | None = None,
-        operation: Literal["classify", "parts", "motion"] = "classify",
+        operation: Literal["classify", "parts", "motion", "moderate_description"] = "classify",
         drawing: DrawingParts | None = None,
         description: str | None = None,
     ):
         """All operations share budget and retries; the pipeline owns one deadline."""
         primary, fallback = self.config["primary_model"], self.config["fallback_model"]
-        if operation == "motion":
+        if operation in ("motion", "moderate_description"):
             primary = self.config.get("motion_model", primary)
             fallback = self.config.get("motion_fallback_model", fallback)
         attempts = [primary] * (1 + self.config["retries"]) + [fallback]
@@ -295,9 +321,12 @@ class OpenRouterVlm:
                         and 400 <= exc.response.status_code < 500
                         and exc.response.status_code not in (408, 429)):
                     skip_primary = True
+                reason = self.failure_reason(
+                    exc, include_provider_message=operation != "moderate_description"
+                )
                 last = VlmError(
                     "ANIMATION_INVALID"
-                    if operation != "classify"
+                    if operation in ("parts", "motion")
                     and isinstance(
                         exc,
                         (
@@ -310,12 +339,12 @@ class OpenRouterVlm:
                         ),
                     )
                     else "VLM_UNAVAILABLE",
-                    f"{model}: {self.failure_reason(exc)}",
+                    f"{model}: {reason}",
                 )
             logger.warning("VLM attempt failed: operation=%s %s", operation, last)
         raise last
 
-    def failure_reason(self, exc: Exception) -> str:
+    def failure_reason(self, exc: Exception, *, include_provider_message: bool = True) -> str:
         """Log actionable metadata without echoing drawings, requests or keys."""
         if isinstance(exc, PartsError | TruncatedReply):
             return str(exc)
@@ -326,6 +355,8 @@ class OpenRouterVlm:
             )
         if isinstance(exc, httpx.HTTPStatusError):
             response = exc.response
+            if not include_provider_message:
+                return f"HTTP {response.status_code}"
             message = response.reason_phrase
             try:
                 body = response.json()
@@ -355,13 +386,24 @@ class OpenRouterVlm:
             "classify": (VlmResult, self.prompt, "drawing"),
             "parts": (DrawingParts, self.parts_prompt, "drawing_parts_v2"),
             "motion": (Motion, self.generation_prompt, "motion_v1"),
+            "moderate_description": (
+                ModerationVerdict,
+                "Check the submitted animation description. Return only the supplied JSON verdict.",
+                "moderation_verdict",
+            ),
         }[operation]
+        max_tokens = self.config.get("generation_max_tokens", 8192)
         if operation == "motion":
             content = [
                 {"type": "text", "text": json.dumps({"drawing": drawing.model_dump()}, ensure_ascii=False)},
                 {"type": "text", "text": description},
             ]
+        elif operation == "moderate_description":
+            content = [{"type": "text", "text": description}]
+            max_tokens = 128
         else:
+            if operation == "classify":
+                max_tokens = self.config["max_tokens"]
             content = [{
                 "type": "image_url",
                 "image_url": {"url": "data:image/png;base64," + base64.b64encode(image_png).decode("ascii")},
@@ -375,9 +417,7 @@ class OpenRouterVlm:
                 **({"provider": {"require_parameters": True}} if operation != "classify" else {}),
                 "model": model,
                 "temperature": self.config["temperature"],
-                "max_tokens": self.config.get("generation_max_tokens", 8192)
-                if operation != "classify"
-                else self.config["max_tokens"],
+                "max_tokens": max_tokens,
                 "usage": {"include": True},
                 "response_format": {
                     "type": "json_schema",
@@ -390,7 +430,7 @@ class OpenRouterVlm:
                 "messages": [
                     {
                         "role": "system",
-                        "content": prompt,
+                        "content": f"{prompt}\n\n{self.moderation_prompt}",
                     },
                     {"role": "user", "content": content},
                 ],
@@ -414,6 +454,8 @@ class OpenRouterVlm:
             body = {}
         response.raise_for_status()
         choice = body["choices"][0]
+        if choice.get("finish_reason") == "content_filter":
+            raise VlmError("CONTENT_FILTERED")
         if choice.get("finish_reason") == "length":
             usage = body.get("usage") or {}
             details = usage.get("completion_tokens_details") or {}

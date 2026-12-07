@@ -3,11 +3,13 @@ from pydantic import ValidationError
 
 from app.alive.rasterize import render
 from app.sim.bridge import reaches
+from tests.accounts import sign_in
 from tests.conftest import stroke_in
 
 
 def test_fill_and_marks_keep_their_geometry_in_storage_and_rendering(client, application):
     repo = application.state.repo
+    sign_in(application, client)
     fill = stroke_in(kind="fill", width=1, color="#E53935",
                      points=[[10, 10, .5], [80, 42, .5], [10, 42, .5], [30, 80, .5]])
     marks = stroke_in(kind="marks", width=6, color="#000000",

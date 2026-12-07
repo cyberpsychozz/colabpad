@@ -53,6 +53,22 @@ test('prepared part previews reach the UI and stop after the world is closed', (
   assert.equal(events.length, 1);
 });
 
+test('a ban during reconnect or a chunk fetch reaches the UI without retries', async () => {
+  const details = { until: 160000 };
+  const notices = [];
+  const { sync, transport, sleeps } = setup({
+    onError: (code, data) => notices.push([code, data]),
+    fetchChunk: async () => { throw Object.assign(new Error(), { code: 'WORLD_BANNED', details }); },
+  });
+  transport.handlers.connect_error({ data: { code: 'WORLD_BANNED', details } });
+  sync.setViewport([[0, 0]]);
+  sync.start();
+  await tick();
+  assert.deepEqual(notices, [['WORLD_BANNED', details], ['WORLD_BANNED', details]]);
+  assert.deepEqual(sleeps, []);
+  sync.stop();
+});
+
 test('offline strokes stay FIFO and flush after subscribe plus fetch', async () => {
   const { sync, transport, fetched, seqs, states } = setup();
   sync.setViewport([[0, 0], [1, 0]]);

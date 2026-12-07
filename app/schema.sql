@@ -10,6 +10,12 @@ CREATE TABLE IF NOT EXISTS app_user (
     created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS world_moderation (
+    user_id TEXT PRIMARY KEY NOT NULL REFERENCES app_user(id),
+    strike_count INTEGER NOT NULL CHECK (strike_count >= 0),
+    banned_until INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS session (
     id TEXT PRIMARY KEY,
     user_id TEXT REFERENCES app_user(id),

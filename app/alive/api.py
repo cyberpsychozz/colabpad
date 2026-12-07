@@ -6,10 +6,13 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.auth.access import require_role
 from app.auth.sessions import ensure_session
+from app.auth.world import account_session, world_session
 from app.errors import AppError
 from app.models import AliveIn, ChoiceIn, LocaleIn, check_id
 
 Session = Annotated[dict[str, Any], Depends(ensure_session)]
+WorldSession = Annotated[dict[str, Any], Depends(world_session)]
+AccountSession = Annotated[dict[str, Any], Depends(account_session)]
 
 
 def create_router() -> APIRouter:
@@ -29,12 +32,13 @@ def create_router() -> APIRouter:
             "locale": session["locale"],
             "subscription": state.billing.public(state.repo.get_subscription(session["user_id"])),
             "quota": {"used": quota["used"], "limit": quota["limit"]},
+            "worldBanUntil": state.repo.world_ban_until(session["user_id"], state.alive.now_ms()),
             "legal": state.config.legal.model_dump(),
         }
 
     @router.get("/api/me/events")
     async def my_events(
-        request: Request, session: Session, since: Annotated[int, Query(ge=0)] = 0
+        request: Request, session: WorldSession, since: Annotated[int, Query(ge=0)] = 0
     ) -> dict[str, Any]:
         """What happened to the things I brought to life, oldest first, 100 at a time.
         `since` is unix ms; pass the last event's `at` to get the next page."""
@@ -48,7 +52,7 @@ def create_router() -> APIRouter:
 
     @router.post("/api/canvases/{canvas_id}/alive", status_code=202)
     async def alive(
-        canvas_id: str, body: AliveIn, request: Request, session: Session
+        canvas_id: str, body: AliveIn, request: Request, session: WorldSession
     ) -> dict[str, Any]:
         state = request.app.state
         canvas = state.repo.get_canvas(check_id(canvas_id))
@@ -60,12 +64,12 @@ def create_router() -> APIRouter:
         return {"jobId": job.id, "quota": quota}
 
     @router.get("/api/alive/{job_id}")
-    async def job_status(job_id: str, request: Request, session: Session) -> dict[str, Any]:
+    async def job_status(job_id: str, request: Request, session: AccountSession) -> dict[str, Any]:
         return request.app.state.alive.status(job_id, session)
 
     @router.post("/api/alive/{job_id}/choice")
     async def choice(
-        job_id: str, body: ChoiceIn, request: Request, session: Session
+        job_id: str, body: ChoiceIn, request: Request, session: WorldSession
     ) -> dict[str, Any]:
         request.app.state.alive.choose(job_id, session, body.type)
         return {"ok": True}

@@ -24,7 +24,7 @@ from app.alive.vlm import Budget, OpenRouterVlm, UnavailableVlm, Vlm, load_promp
 from app.auth.access import access_router, require_role
 from app.auth.api import auth_router
 from app.auth.mail import Mailer, build_mailer
-from app.auth.sessions import ensure_session
+from app.auth.world import world_session
 from app.billing.api import billing_router
 from app.billing.gateway import Payments, build_payments
 from app.billing.service import Billing
@@ -159,6 +159,7 @@ def create_app(
             rig,
             on_spawn=lambda entity: sim.spawn(entity["id"]),
         )
+        application.state.realtime.now_ms = application.state.alive.now_ms
         application.state.alive.start()
         application.state.realtime.stroke_locked = (
             lambda canvas_id, seq: (canvas_id, seq) in application.state.alive.locks.owner
@@ -260,7 +261,7 @@ def create_app(
 
     @application.get("/api/canvases/{canvas_id}", response_model=CanvasOut)
     async def get_canvas(
-        request: Request, canvas_id: str, session: Annotated[dict[str, Any], Depends(ensure_session)]
+        request: Request, canvas_id: str, session: Annotated[dict[str, Any], Depends(world_session)]
     ) -> dict[str, Any]:
         repo = application.state.repo
         canvas = repo.get_canvas(check_id(canvas_id))
@@ -297,7 +298,7 @@ def create_app(
         cx: Annotated[int, Path(ge=0)],
         cy: Annotated[int, Path(ge=0)],
         request: Request,
-        session: Annotated[dict[str, Any], Depends(ensure_session)],
+        session: Annotated[dict[str, Any], Depends(world_session)],
         after_seq: Annotated[int, Query(alias="afterSeq", ge=0)] = 0,
     ) -> dict[str, Any]:
         repo = application.state.repo

@@ -87,7 +87,7 @@ def places_router(limits: dict[str, Any]) -> APIRouter:
         user_id = require_signed_in(session)
         return {"places": request.app.state.repo.my_places(user_id)}
 
-    # ---- bounded gallery worlds ("Мои миры" inside /places)
+    # ---- bounded gallery worlds ("My worlds" inside /places)
 
     @router.get("/places/worlds")
     async def my_place_worlds(request: Request, session: Session) -> dict[str, Any]:

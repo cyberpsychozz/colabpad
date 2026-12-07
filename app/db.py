@@ -3,11 +3,11 @@
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # 2 → 3 moved payments from YooKassa to Robokassa (docs/spec.md §5).
 # 3 → 4 adds soft-delete for private canvases. 4 → 5 adds stroke geometry.
-# 5 → 6 adds the gesture a stroke piece belongs to.
+# 5 → 6 adds the gesture a stroke piece belongs to. 6 → 7 adds world moderation.
 MIGRATIONS = {
     2: """
         ALTER TABLE payment RENAME TO payment_yookassa;
@@ -22,6 +22,13 @@ MIGRATIONS = {
     """,
     5: """
         ALTER TABLE stroke ADD COLUMN gesture_id TEXT;
+    """,
+    6: """
+        CREATE TABLE world_moderation (
+            user_id TEXT PRIMARY KEY NOT NULL REFERENCES app_user(id),
+            strike_count INTEGER NOT NULL CHECK (strike_count >= 0),
+            banned_until INTEGER
+        );
     """,
 }
 

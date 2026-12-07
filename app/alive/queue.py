@@ -9,6 +9,7 @@ import base64
 import io
 import json
 import logging
+import shutil
 import sqlite3
 import time
 from collections import Counter
@@ -28,6 +29,7 @@ from app.alive.rasterize import Cutout, rasterize
 from app.alive.rig import area_polygon
 from app.alive.select import SelectionLocks, bbox, select_strokes
 from app.alive.vlm import TYPES, Vlm, VlmError
+from app.auth.world import require_world_access
 from app.config import GameConfig, Settings
 from app.errors import AppError
 from app.realtime.gateway import Realtime
@@ -56,6 +58,7 @@ class Job:
     id: str
     canvas_id: str
     session_id: str
+    user_id: str
     subject: str
     polygon: list[tuple[float, float]]
     strokes: list[dict[str, Any]]
@@ -66,6 +69,8 @@ class Job:
     timings: dict[str, int] = field(default_factory=dict)
     stage: str = "queued"
     started_at: float | None = None
+    task: asyncio.Task[None] | None = None
+    revoked_until: int | None = None
 
     @property
     def seqs(self) -> list[int]:
@@ -112,33 +117,25 @@ class AliveService:
 
     # ---- quota
 
+    def now_ms(self) -> int:
+        return int(self.clock() * 1000)
+
     def day(self) -> str:
         offset = timedelta(hours=self.limits["quota_utc_offset_hours"])
         return (datetime.fromtimestamp(self.clock(), UTC) + offset).strftime("%Y-%m-%d")
 
-    def link_subject(self, anonymous: str, account: str) -> None:
-        for job in self.jobs.values():
-            if job.subject == anonymous:
-                job.subject = account
-        self.inflight[account] += self.inflight.pop(anonymous, 0)
-        last = self.last_request.pop(anonymous, None)
-        if last is not None:
-            self.last_request[account] = max(last, self.last_request.get(account, last))
-
     def quota(self, session: dict[str, Any]) -> dict[str, Any]:
         repo = self.get_repo()
-        plan = repo.plan_of(session, int(self.clock() * 1000))
+        plan = repo.plan_of(session, self.now_ms())
+        if plan == "anon":
+            return {"used": 0, "limit": 0, "plan": plan}
         used = repo.quota_used(repo.subject_of(session), self.day())
         return {"used": used, "limit": self.limits["quota_per_day"][plan], "plan": plan}
 
     def upgrade_hint(self, plan: str) -> dict[str, int]:
-        """What the next plan would give, for the "out of ✨" hint: signing in adds `more`
-        a day; Plus allows `plusLimit` a day."""
-        limits = self.limits["quota_per_day"]
-        if plan == "anon":
-            return {"more": limits["free"] - limits["anon"]}
+        """What the next plan would give for the out-of-quota hint."""
         if plan == "free":
-            return {"plusLimit": limits["plus"]}
+            return {"plusLimit": self.limits["quota_per_day"]["plus"]}
         return {}
 
     # ---- step 1-3: request
@@ -152,6 +149,7 @@ class AliveService:
     ) -> tuple[Job, dict[str, int]]:
         """Validate, select and lock strokes, and queue the job. Synchronous on purpose."""
         repo = self.get_repo()
+        require_world_access(repo, session, self.now_ms())
         if canvas["frozen"]:
             raise AppError("CANVAS_FROZEN")
         description = description.strip()
@@ -188,6 +186,7 @@ class AliveService:
             id=str(uuid4()),
             canvas_id=canvas["id"],
             session_id=session["id"],
+            user_id=session["user_id"],
             subject=subject,
             polygon=polygon,
             strokes=strokes,
@@ -222,7 +221,14 @@ class AliveService:
             job = await self.queue.get()
             job.started_at = self.monotonic()
             try:
-                await self.run(job)
+                self.check_job_access(job)
+                job.task = asyncio.create_task(self.run(job))
+                await job.task
+            except asyncio.CancelledError:
+                # Cancelling one job for a ban leaves this worker available.
+                if job.revoked_until is None or asyncio.current_task().cancelling():
+                    raise
+                await self.fail(job, "WORLD_BANNED")
             except TimeoutError:
                 await self.fail(job, "VLM_TIMEOUT" if job.description else "INTERNAL", "job/provider time budget exceeded")
             except AppError as error:
@@ -231,9 +237,27 @@ class AliveService:
                 logger.exception("ALIVE job %s failed", job.id)
                 await self.fail(job, "INTERNAL", type(error).__name__)
             finally:
+                job.task = None
                 self.locks.release(job.id)
                 self.inflight[job.subject] -= 1
                 self.jobs.pop(job.id, None)
+
+    def check_job_access(self, job: Job) -> None:
+        until = job.revoked_until or self.get_repo().world_ban_until(
+            job.user_id, self.now_ms()
+        )
+        if until is not None:
+            raise AppError("WORLD_BANNED", details={"until": until})
+
+    def revoke_jobs(self, trigger: Job, until: int) -> None:
+        for job in self.jobs.values():
+            if job is trigger or job.user_id != trigger.user_id or job.stage == "spawned":
+                continue
+            job.revoked_until = until
+            # The disk writer runs in a thread. Let it return so spawn can clean up
+            # the uncommitted sprite instead of leaving files after cancellation.
+            if job.task is not None and job.stage != "save":
+                job.task.cancel()
 
     async def run(self, job: Job) -> None:
         if job.description:
@@ -278,7 +302,8 @@ class AliveService:
                         job.id,
                         vlm_result={
                             "prompt": self.vlm.prompt_version,
-                            **result.model_dump(),
+                            "moderationPrompt": self.vlm.moderation_prompt_version,
+                            **({"unsafe": True} if result.unsafe else result.model_dump()),
                         },
                     )
                     classified = postprocess(
@@ -289,6 +314,8 @@ class AliveService:
                         self.limits["confidence_min"],
                     )
                 except VlmError as error:
+                    if error.code == "CONTENT_FILTERED":
+                        raise AppError(error.code) from error
                     # Not shown as an error: the author gets the manual grid instead.
                     repo.update_job(job.id, error_code=error.code)
             lap("classify")
@@ -311,6 +338,7 @@ class AliveService:
                 else None
             )
             sprite_id = str(uuid4())
+            job.stage = "save"
             paths = await asyncio.to_thread(
                 save_sprite, self.settings.sprites_dir, sprite_id, cutout.image, sheet
             )
@@ -338,21 +366,13 @@ class AliveService:
         started = self.monotonic()
         hard = self.config.vlm["generation"].get("hard_timeout_s", 90)
         async with asyncio.timeout(hard):
-            job.stage = "raster"
-            repo.update_job(job.id, status="raster")
-            cutout = await asyncio.to_thread(
-                rasterize,
-                job.strokes,
-                self.limits["raster_long_side"],
-                self.limits["raster_pad"],
-            )
-            repo.update_job(job.id, status="classify")
-            await self.progress(job, "parts")
             if not self.config.flags.vlm.enabled:
                 raise AppError("VLM_UNAVAILABLE")
-            png = await asyncio.to_thread(self.png, cutout.on_white())
-            trace = {"partsPrompt": self.vlm.parts_prompt_version,
-                     "prompt": self.vlm.generation_prompt_version}
+            trace = {
+                "partsPrompt": self.vlm.parts_prompt_version,
+                "prompt": self.vlm.generation_prompt_version,
+                "moderationPrompt": self.vlm.moderation_prompt_version,
+            }
 
             async def call(operation):
                 left = hard - (self.monotonic() - started) - RIG_RESERVE_S
@@ -378,9 +398,30 @@ class AliveService:
                 if outcome.reason is not None:
                     raise AppError("ANIMATION_INVALID") from explanation
 
+            job.stage = "moderate_description"
+            unsafe = await call(self.vlm.description_is_unsafe(job.description))
+            job.timings["moderate_description"] = round((self.monotonic() - started) * 1000)
+            trace["descriptionUnsafe"] = unsafe
+            repo.update_job(job.id, vlm_result=trace)
+            if unsafe:
+                raise AppError("UNSAFE_CONTENT")
+
+            job.stage = "raster"
+            repo.update_job(job.id, status="raster")
+            cutout = await asyncio.to_thread(
+                rasterize,
+                job.strokes,
+                self.limits["raster_long_side"],
+                self.limits["raster_pad"],
+            )
+            repo.update_job(job.id, status="classify")
+            await self.progress(job, "parts")
+            png = await asyncio.to_thread(self.png, cutout.on_white())
             identified = await call(self.vlm.identify_parts(png))
             job.timings["parts"] = round((self.monotonic() - started) * 1000)
-            trace["identified"] = identified.model_dump()
+            trace["identified"] = (
+                {"status": "unsafe"} if identified.status == "unsafe" else identified.model_dump()
+            )
             repo.update_job(job.id, vlm_result=trace)
             check(identified)
             limits = self.config.vlm["generation"]
@@ -400,7 +441,7 @@ class AliveService:
             await self.progress(job, "generate")
             motion = await call(self.vlm.animate(drawing.model_copy(deep=True), job.description))
             job.timings["generate"] = round((self.monotonic() - started) * 1000)
-            trace["motion"] = motion.model_dump()
+            trace["motion"] = {"status": "unsafe"} if motion.status == "unsafe" else motion.model_dump()
             repo.update_job(job.id, vlm_result=trace)
             check(motion)
             result = combine(drawing, motion)
@@ -451,7 +492,6 @@ class AliveService:
                 save_sprite, self.settings.sprites_dir, sprite_id, cutout.image, sheet
             )
             job.timings["generated"] = round((self.monotonic() - started) * 1000)
-            job.stage = "spawn"
             entity = self.spawn(job, classified, cutout, sprite_id, paths, manifest)
         await self.announce_spawn(job, entity)
 
@@ -479,7 +519,7 @@ class AliveService:
             {
                 "jobId": job.id,
                 "top3": choices,
-                "deadline": int(self.clock() * 1000) + timeout * 1000,
+                "deadline": self.now_ms() + timeout * 1000,
             },
             [session_room(job.session_id)],
         )
@@ -498,6 +538,7 @@ class AliveService:
             if stored is None or stored["session_id"] != session["id"]:
                 raise AppError("NOT_FOUND")
             raise AppError("CHOICE_EXPIRED")
+        self.check_job_access(job)
         if type_name not in TYPES:
             raise AppError("VALIDATION_FAILED", "type")
         if job.choice is None or job.choice.done():
@@ -541,6 +582,12 @@ class AliveService:
     ) -> dict[str, Any]:
         """One transaction: sprite, consumed fates, entity, job state and the quota."""
         repo = self.get_repo()
+        try:
+            self.check_job_access(job)
+        except AppError:
+            shutil.rmtree(self.settings.sprites_dir / sprite_id, ignore_errors=True)
+            raise
+        job.stage = "spawn"
         pad = self.limits["raster_pad"]
         width = (cutout.image.width - 2 * pad) / cutout.scale
         height = (cutout.image.height - 2 * pad) / cutout.scale
@@ -648,23 +695,60 @@ class AliveService:
                 repo.db.execute("ROLLBACK")
             raise
         entity = repo.get_entity(entity_id)
+        job.stage = "spawned"
         assert entity is not None
         return entity
 
     async def fail(self, job: Job, code: str, reason: str = "") -> None:
-        """The goo fizzles and the strokes stay. Only UNSAFE_CONTENT costs quota."""
+        """Resolve the failed job and record any moderation effects atomically."""
         repo = self.get_repo()
-        reason = reason or code
+        now = self.now_ms()
+        until = None
+        destroyed: list[int] = []
+        repo.db.execute("BEGIN IMMEDIATE")
+        try:
+            stored = repo.get_job(job.id)
+            if stored is None or stored["status"] in ("failed", "spawned"):
+                repo.db.rollback()
+                return
+            if job.revoked_until or repo.world_ban_until(job.user_id, now):
+                code = reason = "WORLD_BANNED"
+            reason = reason or code
+            trace = json.loads(stored["vlm_result"]) if stored["vlm_result"] else {}
+            trace["failure"] = {"stage": job.stage, "code": code, "reason": reason}
+            if job.started_at is not None:
+                job.timings["total"] = round((self.monotonic() - job.started_at) * 1000)
+            repo.update_job(
+                job.id, status="failed", error_code=code, timings=job.timings, vlm_result=trace
+            )
+            if code == "UNSAFE_CONTENT":
+                if job.stage in ("classify", "parts"):
+                    destroyed = sorted(repo.static_seqs(job.canvas_id, job.seqs))
+                    repo.insert_fates(job.canvas_id, destroyed, "destroyed")
+                repo.spend_quota(job.subject, self.day())
+                rules = self.config.moderation
+                until = repo.add_world_strike(
+                    job.user_id, now, rules.strike_limit, rules.ban_days * 86_400_000
+                )
+            repo.db.commit()
+        except BaseException:
+            repo.db.rollback()
+            raise
         logger.warning("ALIVE job %s failed: stage=%s code=%s reason=%s", job.id, job.stage, code, reason)
-        stored = repo.get_job(job.id)
-        trace = json.loads(stored["vlm_result"]) if stored and stored["vlm_result"] else {}
-        trace["failure"] = {"stage": job.stage, "code": code, "reason": reason}
-        if job.started_at is not None:
-            job.timings["total"] = round((self.monotonic() - job.started_at) * 1000)
-        repo.update_job(job.id, status="failed", error_code=code, timings=job.timings, vlm_result=trace)
-        if code == "UNSAFE_CONTENT":
-            repo.spend_quota(job.subject, self.day())
-        await self.realtime.emit("alive:failed", {"jobId": job.id, "code": code}, job.rooms)
+        if until is not None:
+            self.revoke_jobs(job, until)
+        rooms = [*job.rooms, session_room(job.session_id)]
+        try:
+            if destroyed:
+                await self.realtime.emit(
+                    "stroke:fate",
+                    {"seqs": destroyed, "fate": "destroyed", "entityId": None},
+                    job.rooms,
+                )
+            await self.realtime.emit("alive:failed", {"jobId": job.id, "code": code}, rooms)
+        finally:
+            if until is not None:
+                await self.realtime.ban_account(job.user_id, until, job.session_id)
 
     # ---- status for the author
 

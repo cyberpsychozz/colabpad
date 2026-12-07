@@ -1,10 +1,12 @@
 import re
 from pathlib import Path
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.errors import RETRYABLE, STATUS, AppError
 from app.i18n import CATALOGS, pick_locale, translate
+from tests.accounts import sign_in
 
 APP = Path(__file__).parent.parent / "app"
 
@@ -45,7 +47,8 @@ def test_locale_choice_and_envelope_shape() -> None:
     }
 
 
-def test_rest_errors_are_localized(client: TestClient) -> None:
+def test_rest_errors_are_localized(application: FastAPI, client: TestClient) -> None:
+    sign_in(application, client)
     russian = client.get("/api/canvases/0123456789", headers={"Accept-Language": "ru"})
     assert russian.status_code == 404
     assert russian.json()["error"]["message"] == "Такого мира нет"

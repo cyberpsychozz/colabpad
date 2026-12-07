@@ -21,6 +21,7 @@ export const getChunk = (id, cx, cy, afterSeq = 0) => request(`/api/canvases/${e
 const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 export const getMe = () => request('/api/me');
 export const postAlive = (id, lasso, description = '') => request(`/api/canvases/${encodeURIComponent(id)}/alive`, json('POST', { lasso, description }));
+export const getAlive = id => request(`/api/alive/${encodeURIComponent(id)}`);
 export const postChoice = (jobId, type) => request(`/api/alive/${encodeURIComponent(jobId)}/choice`, json('POST', { type }));
 export const countMetric = key => request(`/api/metrics/${key}`, { method: 'POST' });
 export const putLocale = locale => request('/api/me/locale', json('PUT', { locale }));

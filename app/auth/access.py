@@ -4,14 +4,14 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from app.auth.sessions import ensure_session
+from app.auth.world import world_session
 from app.errors import AppError
 from app.i18n import pick_locale, translate
 from app.models import AccessIn, CanvasIn, MemberIn, PLACE_ID, RoleIn, check_id
 from app.realtime.ratelimit import SlidingWindow
 import re
 
-Session = Annotated[dict[str, Any], Depends(ensure_session)]
+Session = Annotated[dict[str, Any], Depends(world_session)]
 ROLES = ("none", "viewer", "player", "editor")
 
 
@@ -33,7 +33,7 @@ def access_router() -> APIRouter:
 
     def owned(request: Request, canvas_id: str, session: dict[str, Any]) -> dict[str, Any]:
         canvas = request.app.state.repo.get_canvas(check_id(canvas_id))
-        if not session["user_id"] or canvas["owner_user_id"] != session["user_id"]:
+        if canvas["owner_user_id"] != session["user_id"]:
             raise AppError("FORBIDDEN_ROLE")
         return canvas
 
@@ -49,8 +49,6 @@ def access_router() -> APIRouter:
     async def my_canvases(request: Request, session: Session) -> dict[str, Any]:
         repo = request.app.state.repo
         user_id = session["user_id"]
-        if not user_id:
-            return {"owned": [], "shared": [], "max": 0}
         return {
             "owned": [summary(c, repo.role_of(c, session)) for c in repo.owned_canvases(user_id)],
             "shared": [summary(c, repo.role_of(c, session)) for c in repo.shared_canvases(user_id)],
@@ -60,8 +58,6 @@ def access_router() -> APIRouter:
     @router.post("", status_code=201)
     async def create(body: CanvasIn, request: Request, session: Session) -> dict[str, Any]:
         state = request.app.state
-        if not session["user_id"]:
-            raise AppError("UNAUTHENTICATED")
         if state.repo.plan_of(session, state.billing.now()) != "plus":
             raise AppError("PAYMENT_REQUIRED")
         title = body.title.strip()
@@ -170,8 +166,6 @@ def access_router() -> APIRouter:
 
     @router.delete("/{canvas_id}/members/me", status_code=204)
     async def leave(canvas_id: str, request: Request, session: Session) -> Response:
-        if not session["user_id"]:
-            raise AppError("UNAUTHENTICATED")
         canvas = request.app.state.repo.get_canvas(check_id(canvas_id))
         if canvas["owner_user_id"] == session["user_id"]:
             raise AppError("FORBIDDEN_ROLE")

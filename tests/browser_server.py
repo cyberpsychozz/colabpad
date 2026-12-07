@@ -13,7 +13,7 @@ from fastapi import Request
 from PIL import Image
 
 from app.alive.choreography import DrawingParts, Motion
-from app.alive.vlm import Budget, OpenRouterVlm, UnavailableVlm, VlmError
+from app.alive.vlm import Budget, OpenRouterVlm, UnavailableVlm, VlmError, VlmResult
 from app.config import GameConfig, Settings
 from app.main import create_app, create_asgi
 
@@ -21,10 +21,25 @@ from app.main import create_app, create_asgi
 class BrowserVlm(UnavailableVlm):
     generation_prompt_version = "browser-motion-1"
     parts_prompt_version = "browser-parts-2"
+    moderation_prompt_version = "browser-moderation-1"
+
+    async def classify(self, image_png: bytes) -> VlmResult:
+        # A long horizontal stroke is the fixture for a refused drawing.
+        with Image.open(io.BytesIO(image_png)) as image:
+            if image.width > 6 * image.height:
+                return VlmResult(type="doodle", label={"en": "drawing", "ru": "рисунок"},
+                                 confidence=1, unsafe=True)
+        return await super().classify(image_png)
+
+    async def description_is_unsafe(self, description: str) -> bool:
+        return description in ("draw a Nazi symbol", "покажи нацистский символ")
 
     async def identify_parts(self, image_png: bytes) -> DrawingParts:
         await asyncio.sleep(0.15)
         with Image.open(io.BytesIO(image_png)) as image:
+            if image.width > 6 * image.height:
+                return DrawingParts(version=2, status="unsafe", reason=None, parts=[],
+                                    label={"en": "drawing", "ru": "рисунок"})
             tall = image.height > image.width * 1.5
             wide = image.width > image.height * 2.2
         if wide:

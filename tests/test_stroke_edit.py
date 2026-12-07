@@ -6,7 +6,16 @@ from uuid import uuid4
 import pytest
 
 from app.alive.select import select_strokes
+from tests.accounts import sign_in
 from tests.conftest import payload
+
+
+def account_session(repo) -> str:
+    """A signed-in session: drawing and editing need an account with world access."""
+    session = repo.create_session("en")
+    user = repo.user_by_email(f"{uuid4()}@example.test")
+    repo.db.execute("UPDATE session SET user_id=? WHERE id=?", (user["id"], session["id"]))
+    return session["id"]
 
 
 def test_edits_are_owned_idempotent_and_do_not_override_fates(client, application):
@@ -14,7 +23,7 @@ def test_edits_are_owned_idempotent_and_do_not_override_fates(client, applicatio
     realtime, repo = state.realtime, state.repo
     realtime.sio.emit = AsyncMock()
     for who in ("author", "peer"):
-        realtime.sessions[who] = repo.create_session("en")["id"]
+        realtime.sessions[who] = account_session(repo)
         realtime.rooms.set_viewport(who, "world", frozenset({(0, 0)}))
 
     async def scenario():
@@ -40,6 +49,7 @@ def test_edits_are_owned_idempotent_and_do_not_override_fates(client, applicatio
         assert not (await realtime.edit("author", {**edit, "clientId": str(uuid4())}))["changes"]
 
     asyncio.run(scenario())
+    sign_in(application, client)  # another account: none of this ink is its own
     snapshot = client.get("/api/canvases/world/chunks/0/0?afterSeq=2").json()
     assert snapshot["strokes"] == [] and snapshot["ownSeqs"] == []
     assert snapshot["visibility"][0]["hidden"] is False
@@ -50,7 +60,7 @@ def test_visibility_edits_are_append_only(client, application):
     state = application.state
     realtime, repo = state.realtime, state.repo
     realtime.sio.emit = AsyncMock()
-    realtime.sessions["author"] = repo.create_session("en")["id"]
+    realtime.sessions["author"] = account_session(repo)
     realtime.rooms.set_viewport("author", "world", frozenset({(0, 0)}))
 
     async def scenario():
@@ -75,7 +85,7 @@ def test_an_edit_reaches_every_piece_of_the_same_gesture(client, application):
     state = application.state
     realtime, repo = state.realtime, state.repo
     realtime.sio.emit = AsyncMock()
-    realtime.sessions["author"] = repo.create_session("en")["id"]
+    realtime.sessions["author"] = account_session(repo)
     realtime.rooms.set_viewport("author", "world", frozenset({(0, 0), (1, 0)}))
     gesture = str(uuid4())
 

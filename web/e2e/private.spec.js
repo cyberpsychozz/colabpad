@@ -2,30 +2,11 @@
 // guest Russian. Live cursors carry no e-mail, access changes reach open pages at once, and
 // deleting or leaving a world asks first.
 import { expect, test } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { enterWorld } from './sign-in.js';
 
 const CONNECTED = /^(Connected|На связи)$/;
 // Both clients use the same camera and viewport, so a world point is the same pixel in each.
 const PLACE = '#x=600&y=500&z=1';
-
-async function signIn(page, email) {
-  await page.getByRole('button', { name: /^(Sign in|Войти)$/ }).click();
-  await page.locator('#account-email').fill(email);
-  await page.locator('#account-consent').check();
-  await page.locator('form button[type=submit]').click();
-  await expect(page.locator('#account-code')).toBeVisible();
-  // No SMTP in the e2e server: the letter is in the server's log.
-  const log = join(process.env.E2E_DIR, 'server.log');
-  let code;
-  await expect.poll(() => {
-    const text = readFileSync(log, 'utf8');
-    const letter = text.slice(text.lastIndexOf(`Mail to ${email}`));
-    code = letter.startsWith('Mail to') ? letter.match(/\b(\d{6})\b/)?.[1] : undefined;
-    return code;
-  }).toBeTruthy();
-  await Promise.all([page.waitForEvent('load'), page.locator('#account-code').fill(code)]);
-}
 
 async function person(browser, locale, email) {
   const context = await browser.newContext({ locale });
@@ -35,8 +16,7 @@ async function person(browser, locale, email) {
     const text = String(frame.payload);
     if (text.startsWith('42[')) events.push(JSON.parse(text.slice(2)));
   }));
-  await page.goto('/w');
-  await signIn(page, email);
+  await enterWorld(page, '/w', email);
   const user = (await (await page.request.get('/api/me')).json()).user;
   return { page, context, events, user, named: name => events.filter(([n]) => n === name).map(([, d]) => d) };
 }

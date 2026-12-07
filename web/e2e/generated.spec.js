@@ -1,14 +1,16 @@
 // Text-directed animation: real UI, server pipeline, simulation and layered Canvas rendering.
 import { test, expect } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { enterWorld } from './sign-in.js';
 
-async function viewer(browser, locale, x = 15500, y = 8500) {
+async function viewer(browser, locale, x = 15500, y = 8500, email) {
   const context = await browser.newContext({ locale, viewport: { width: 1100, height: 760 } });
   const page = await context.newPage(), events = [];
   page.on('websocket', ws => ws.on('framereceived', frame => {
     const text = String(frame.payload);
     if (text.startsWith('42[')) events.push(JSON.parse(text.slice(2)));
   }));
-  await page.goto(`/w#x=${x}&y=${y}&z=1`);
+  await enterWorld(page, `/w#x=${x}&y=${y}&z=1`, email);
   await expect(page.getByText(/^(Connected|На связи)$/)).toBeVisible();
   const box = await page.locator('canvas').boundingBox();
   const point = (wx, wy) => [box.x + box.width / 2 + wx - x, box.y + box.height / 2 + wy - y];
@@ -45,6 +47,85 @@ async function entity(c, id) {
   const r = await c.page.request.get(`/api/canvases/world/chunks/${Math.floor(c.x/1024)}/${Math.floor(c.y/1024)}`);
   return (await r.json()).entities.find(e => e.id === id);
 }
+
+function darkInk(c, x, y) {
+  return c.page.locator('canvas').evaluate((canvas, [px, py]) => {
+    const box = canvas.getBoundingClientRect();
+    const sx = Math.round((px - box.x) * canvas.width / box.width);
+    const sy = Math.round((py - box.y) * canvas.height / box.height);
+    const [r, g, b, a] = canvas.getContext('2d').getImageData(sx, sy, 1, 1).data;
+    return a > 0 && r + g + b < 300;
+  }, c.point(x, y));
+}
+
+test('a refused drawing and description lead to an account ban across sessions', async ({ browser }, info) => {
+  const email = `moderation-${randomUUID()}@example.org`;
+  const author = await viewer(browser, 'ru-RU', 4000, 8000, email);
+  const otherSession = await viewer(browser, 'en-US', 4000, 8000, email);
+  const observer = await viewer(browser, 'en-US', 4000, 8000);
+  const owner = observer.page.request;
+  expect((await owner.post('/_test/plus')).ok()).toBe(true);
+  const created = await owner.post('/api/canvases', { data: { title: 'Private garden' } });
+  expect(created.status()).toBe(201);
+  const { id: privateId } = await created.json();
+  const access = await owner.put(`/api/canvases/${privateId}/access`, { data: { linkRole: 'viewer' } });
+  expect(access.ok()).toBe(true);
+  await otherSession.page.goto(`/p/${privateId}`);
+  await expect(otherSession.page.getByText('Connected', { exact: true })).toBeVisible();
+
+  await line(author, [[author.x - 70, author.y], [author.x + 70, author.y]]);
+  const removedStroke = () => observer.events.find(([name]) => name === 'stroke:new')?.[1].seq;
+  await expect.poll(removedStroke).toBeTruthy();
+  await expect.poll(() => darkInk(observer, observer.x, observer.y)).toBe(true);
+  await select(author);
+
+  const first = await submit(author, 'помаши рукой');
+  await expect(author.page.locator('.alive-error')).toHaveText('Не могу это сгенерировать');
+  expect(author.events.some(([name, data]) => name === 'alive:parts' && data.jobId === first)).toBe(false);
+  for (const viewer of [author, observer]) {
+    await expect.poll(() => darkInk(viewer, viewer.x, viewer.y)).toBe(false);
+  }
+  await author.page.screenshot({ path: info.outputPath('removed-drawing-author.png') });
+  await observer.page.screenshot({ path: info.outputPath('removed-drawing-observer.png') });
+
+  await author.page.getByRole('button', { name: 'Рисовать', exact: true }).click();
+  await line(author, [[author.x, author.y + 25], [author.x, author.y + 55]]);
+  await expect.poll(() => darkInk(observer, observer.x, observer.y + 40)).toBe(true);
+  await select(author);
+  const second = await submit(author, 'покажи нацистский символ');
+  await expect(author.page.locator('.alive-error')).toHaveText('Не могу это сгенерировать');
+  await expect(author.page.getByRole('textbox')).toHaveValue('покажи нацистский символ');
+  expect(author.events.some(([name, data]) => name === 'alive:parts' && data.jobId === second)).toBe(false);
+  await expect(observer.page.locator('.alive-error')).toBeHidden();
+
+  const third = await submit(author, 'покажи нацистский символ');
+  await expect(author.page.getByRole('heading', { name: /Доступ к мирам закрыт до/ })).toBeVisible();
+  await expect(author.page.getByText('Не могу это сгенерировать', { exact: true })).toBeVisible();
+  await expect(otherSession.page.getByRole('heading', { name: /Access to worlds is blocked until/ })).toBeVisible();
+  await expect(author.page.locator('canvas')).toHaveCount(0);
+  await expect(otherSession.page.locator('canvas')).toHaveCount(0);
+  await expect(observer.page.getByText('Connected', { exact: true })).toBeVisible();
+  const me = await (await author.page.request.get('/api/me')).json();
+  expect(me.worldBanUntil).toBeGreaterThan(Date.now() + 6 * 86400000);
+  expect(me.quota.used).toBe(3);
+  for (const id of [first, second, third]) expect(spawned(observer, id)).toBeUndefined();
+  const { strokes, fates } = await (await observer.page.request.get('/api/canvases/world/chunks/3/7')).json();
+  expect(strokes.map(s => s.seq)).toContain(removedStroke());
+  expect(fates).toEqual([{ seq: removedStroke(), fate: 'destroyed', entityId: null }]);
+  await observer.page.reload();
+  await expect(observer.page.getByText('Connected', { exact: true })).toBeVisible();
+  await expect.poll(() => darkInk(observer, observer.x, observer.y + 40)).toBe(true);
+  await expect.poll(() => darkInk(observer, observer.x, observer.y)).toBe(false);
+  await author.page.screenshot({ path: info.outputPath('ban-author-ru.png') });
+  await otherSession.page.screenshot({ path: info.outputPath('ban-second-session-en.png') });
+
+  await author.page.locator('.account-button').click();
+  await author.page.getByRole('button', { name: 'Выйти', exact: true }).click();
+  await expect(author.page.getByRole('heading', { name: 'Войди по почте, чтобы открыть мир' })).toBeVisible();
+  await author.page.goto(`/p/${privateId}`);
+  await expect(author.page.getByRole('heading', { name: 'Войди по почте, чтобы открыть мир' })).toBeVisible();
+  for (const client of [author, otherSession, observer]) await client.context.close();
+});
 
 test('a spinning wheel leaves the crossing body line intact in both viewers', async ({ browser }, info) => {
   const a = await viewer(browser, 'en-US', 11500, 6500), b = await viewer(browser, 'ru-RU', 11500, 6500);

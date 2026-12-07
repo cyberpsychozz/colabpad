@@ -20,7 +20,8 @@ def test_repo_config_loads_with_spec_defaults() -> None:
         "sleep_catchup": True,
     }
     assert len(config.archetypes) == 14 and "doodle" in config.archetypes
-    assert config.limits["alive"]["quota_per_day"] == {"anon": 10, "free": 20, "plus": 50}
+    assert config.limits["alive"]["quota_per_day"] == {"anon": 0, "free": 20, "plus": 50}
+    assert config.moderation.model_dump() == {"strike_limit": 3, "ban_days": 7}
     assert config.billing["plans"]["plus_month"]["amount_kop"] == 29900
     for override in config.labels.values():
         assert override["type"] in config.archetypes
@@ -60,6 +61,21 @@ def test_bad_flags_and_bounds_are_rejected(tmp_path: Path) -> None:
     (directory / "flags.yaml").write_text("ads: {enabled: maybe}\n")
     with pytest.raises(ValueError):
         GameConfig(directory)
+
+
+def test_moderation_accepts_custom_positive_integer_settings(tmp_path: Path) -> None:
+    directory = tmp_path / "config"
+    shutil.copytree(CONFIG, directory)
+    path = directory / "limits.yaml"
+    limits = yaml.safe_load(path.read_text())
+    limits["moderation"] = {"strike_limit": 2, "ban_days": 14}
+    path.write_text(yaml.safe_dump(limits))
+    assert GameConfig(directory).moderation.model_dump() == limits["moderation"]
+    for key, value in [("strike_limit", 0), ("ban_days", -1), ("ban_days", "7")]:
+        invalid = limits | {"moderation": limits["moderation"] | {key: value}}
+        path.write_text(yaml.safe_dump(invalid))
+        with pytest.raises(ValueError, match=key):
+            GameConfig(directory)
 
 
 def test_only_the_vlm_goes_through_vlm_proxy_url(tmp_path: Path) -> None:
